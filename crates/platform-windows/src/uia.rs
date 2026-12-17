@@ -1,4 +1,5 @@
 //! Element discovery and activation through Microsoft UI Automation.
+#![allow(non_upper_case_globals)]
 
 use clickless_core::{Element, Rect, Role};
 use windows::core::{Interface, Result};
