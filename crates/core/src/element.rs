@@ -9,7 +9,12 @@ pub struct Rect {
 
 impl Rect {
     pub fn new(left: i32, top: i32, right: i32, bottom: i32) -> Self {
-        Self { left, top, right, bottom }
+        Self {
+            left,
+            top,
+            right,
+            bottom,
+        }
     }
     pub fn width(&self) -> i32 {
         self.right - self.left
@@ -69,12 +74,21 @@ mod tests {
     use super::*;
 
     fn el(l: i32, t: i32, r: i32, b: i32) -> Element {
-        Element { rect: Rect::new(l, t, r, b), name: String::new(), role: Role::Button }
+        Element {
+            rect: Rect::new(l, t, r, b),
+            name: String::new(),
+            role: Role::Button,
+        }
     }
 
     #[test]
     fn dedupe_removes_same_rect_and_empty() {
-        let v = vec![el(0, 0, 10, 10), el(0, 0, 10, 10), el(5, 5, 5, 20), el(1, 1, 9, 9)];
+        let v = vec![
+            el(0, 0, 10, 10),
+            el(0, 0, 10, 10),
+            el(5, 5, 5, 20),
+            el(1, 1, 9, 9),
+        ];
         assert_eq!(dedupe_by_rect(&v), vec![0, 3]);
     }
 
