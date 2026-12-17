@@ -1,4 +1,5 @@
 //! Element discovery and activation through Microsoft UI Automation.
+#![allow(non_upper_case_globals)]
 
 use clickless_core::{Element, Rect, Role};
 use windows::core::{Interface, Result};
@@ -22,7 +23,10 @@ impl Uia {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let automation: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            Ok(Self { automation, elements: Vec::new() })
+            Ok(Self {
+                automation,
+                elements: Vec::new(),
+            })
         }
     }
 
@@ -46,9 +50,13 @@ impl Uia {
                 if !el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false) {
                     continue;
                 }
-                let Ok(ct) = el.CurrentControlType() else { continue };
+                let Ok(ct) = el.CurrentControlType() else {
+                    continue;
+                };
                 let Some(role) = role_from(ct) else { continue };
-                let Ok(r) = el.CurrentBoundingRectangle() else { continue };
+                let Ok(r) = el.CurrentBoundingRectangle() else {
+                    continue;
+                };
                 let rect = Rect::new(r.left, r.top, r.right, r.bottom);
                 if rect.is_empty() {
                     continue;

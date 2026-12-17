@@ -43,8 +43,13 @@ pub fn pick_hint(elements: Vec<Element>, alphabet: &str) -> Result<Option<usize>
         );
         let hints = HintSet::new(alphabet, elements.len());
         STATE.with(|s| {
-            *s.borrow_mut() =
-                Some(State { origin, elements, hints, typed: String::new(), chosen: None })
+            *s.borrow_mut() = Some(State {
+                origin,
+                elements,
+                hints,
+                typed: String::new(),
+                chosen: None,
+            })
         });
 
         let hinst = GetModuleHandleW(None)?;
@@ -175,7 +180,12 @@ unsafe fn paint(hwnd: HWND) {
             let x = r.left - st.origin.0;
             let y = r.top - st.origin.1;
             let w = 9 * label.len() as i32 + 8;
-            let boxr = RECT { left: x, top: y, right: x + w, bottom: y + 17 };
+            let boxr = RECT {
+                left: x,
+                top: y,
+                right: x + w,
+                bottom: y + 17,
+            };
             FillRect(hdc, &boxr, box_brush);
             let _ = TextOutW(hdc, x + 4, y + 1, &label);
         }

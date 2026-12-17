@@ -14,7 +14,10 @@ pub struct Config {
 
 impl Default for Config {
     fn default() -> Self {
-        Self { alphabet: "asdfghjkl".into(), hotkey: "ctrl+alt+f".into() }
+        Self {
+            alphabet: "asdfghjkl".into(),
+            hotkey: "ctrl+alt+f".into(),
+        }
     }
 }
 
