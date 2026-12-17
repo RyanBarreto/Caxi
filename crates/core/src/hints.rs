@@ -50,7 +50,9 @@ pub struct HintSet {
 
 impl HintSet {
     pub fn new(alphabet: &str, count: usize) -> Self {
-        Self { labels: generate_labels(alphabet, count) }
+        Self {
+            labels: generate_labels(alphabet, count),
+        }
     }
 
     pub fn len(&self) -> usize {
