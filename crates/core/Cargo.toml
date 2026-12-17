@@ -1,0 +1,11 @@
+[package]
+name = "clickless-core"
+description = "Platform-independent logic for Clickless: hint labels, element model, configuration"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
