@@ -22,7 +22,10 @@ impl Uia {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
             let automation: IUIAutomation =
                 CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER)?;
-            Ok(Self { automation, elements: Vec::new() })
+            Ok(Self {
+                automation,
+                elements: Vec::new(),
+            })
         }
     }
 
@@ -39,16 +42,24 @@ impl Uia {
             let cond = self.automation.CreateTrueCondition()?;
             let all = root.FindAll(TreeScope_Descendants, &cond)?;
             for i in 0..all.Length()? {
-                let Ok(el) = all.GetElement(i) else { continue };
+                let Ok(el) = all.GetElement(i) else {
+                    continue;
+                };
                 if el.CurrentIsOffscreen().map(|b| b.as_bool()).unwrap_or(true) {
                     continue;
                 }
                 if !el.CurrentIsEnabled().map(|b| b.as_bool()).unwrap_or(false) {
                     continue;
                 }
-                let Ok(ct) = el.CurrentControlType() else { continue };
-                let Some(role) = role_from(ct) else { continue };
-                let Ok(r) = el.CurrentBoundingRectangle() else { continue };
+                let Ok(ct) = el.CurrentControlType() else {
+                    continue;
+                };
+                let Some(role) = role_from(ct) else {
+                    continue;
+                };
+                let Ok(r) = el.CurrentBoundingRectangle() else {
+                    continue;
+                };
                 let rect = Rect::new(r.left, r.top, r.right, r.bottom);
                 if rect.is_empty() {
                     continue;
