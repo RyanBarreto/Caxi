@@ -1,6 +1,6 @@
 ---
 name: App compatibility report
-about: Tell us how Clickless behaves in a specific app
+about: Tell us how Caxi behaves in a specific app
 labels: compatibility
 ---
 
