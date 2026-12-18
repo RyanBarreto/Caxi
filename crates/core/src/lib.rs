@@ -1,0 +1,32 @@
+//! Platform-independent logic for Caxi.
+//!
+//! This crate knows nothing about Windows, X11 or Wayland. Platform crates
+//! collect [`Element`]s from the accessibility API, ask this crate for hint
+//! labels, draw them, and report the typed keys back through [`HintSet`].
+
+pub mod appearance;
+pub mod color;
+pub mod config;
+pub mod element;
+pub mod hints;
+pub mod hotkey;
+pub mod profile;
+pub mod raster;
+pub mod scroll;
+pub mod settings;
+
+pub use appearance::{Appearance, LabelMetrics};
+pub use color::Rgb;
+pub use config::{Config, Loaded};
+pub use element::{dedupe_by_rect, Element, Rect, Role};
+pub use hints::{
+    generate_labels, validate_alphabet, AlphabetError, HintSet, MatchState, MAX_ALPHABET_LEN,
+    MIN_ALPHABET_LEN,
+};
+pub use hotkey::{Hotkey, HotkeyError, Key};
+pub use profile::{
+    is_browser, normalize_exe, AppMatch, Matcher, ProcessInfo, Profile, Resolved, SiteInfo,
+    SiteMatch,
+};
+pub use scroll::{Delta, ScrollAction, ScrollDelivery, ScrollKeys, ScrollSettings, Scroller};
+pub use settings::{Overrides, Settings};
