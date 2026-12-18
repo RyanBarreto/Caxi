@@ -1,10 +1,16 @@
 [workspace]
 resolver = "2"
-members = ["crates/core", "crates/platform-windows", "crates/clickless"]
+members = ["crates/core", "crates/platform-windows", "crates/caxi"]
 
 [workspace.package]
-version = "0.1.0"
+version = "0.2.0"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/YOUR_USER/clickless"
+repository = "https://github.com/YOUR_USER/caxi"
 rust-version = "1.95"
+
+[profile.release]
+# Small and quick to start: the app idles in the tray all day.
+opt-level = "s"
+lto = "thin"
+strip = true
