@@ -1,128 +1,45 @@
-# Clickless
+<p align="center"><img src="assets/caxi-256.png" alt="Caxi" width="128"></p>
 
-**Keyboard navigation for every app, not just the browser.**
+# Caxi
 
-Press a global shortcut, small letter labels appear over every clickable thing
-in the active window, type the letters, and that element is activated. Think
-[Vimium-C](https://github.com/gdh1995/vimium-c), but for the whole desktop:
-instead of a web page's DOM, Clickless reads the operating system's
-accessibility tree (Microsoft UI Automation on Windows).
+**Keyboard navigation for every Windows application, not just the browser.**
 
-> **Status: pre-alpha, Windows only.**
-> The platform-independent logic is covered by unit tests (36 tests). The
-> Windows code compiles and passes `clippy -D warnings` when cross-checked for
-> `x86_64-pc-windows-gnu`, but **it has not been run on a real Windows machine
-> by its author yet.** Treat everything that touches the OS (hotkey, overlay,
-> tray, UI Automation) as untested until the checklist in
-> [docs/testing-windows.md](docs/testing-windows.md) has been completed.
+Press a global shortcut, short labels appear over everything clickable in the
+active window (and the taskbar), type a label and the element is activated.
+Turn on scroll mode and scroll pages, documents and lists with `J K H L`.
+Think Vimium-C for the whole desktop, driven by Microsoft UI Automation.
 
-## Features
+> Formerly **Clickless**. Old settings are imported automatically.
+> **Pre-alpha, Windows only.** The platform-independent logic is covered by
+> automated tests (99). The Windows code compiles (cross-check against
+> `x86_64-pc-windows-gnu`) and is clippy-clean, but it has **not been run on a
+> real Windows machine yet**; see [docs/testing-windows.md](docs/testing-windows.md).
 
-- Graphical settings window (egui), no terminal needed.
-- Configurable global shortcut, captured by pressing it (conflicts and unsafe
-  combinations are rejected; the shortcut is genuinely registered with Windows).
-- Configurable label alphabet (default `asdfghjkl`), validated.
-- Optional "Start with Windows" (off by default, per-user, no admin rights).
-- Runs in the background with a system-tray icon (open settings, enable /
-  disable, quit). Closing the window keeps it running.
-- Settings persist in `%APPDATA%\Clickless\config.toml`.
-- Activates elements through accessibility patterns (Invoke, Toggle,
-  SelectionItem, ExpandCollapse, LegacyIAccessible), falls back to keyboard
-  focus, and optionally to a real mouse click. The last action taken is shown
-  in the window, so you can always see *how* an element was activated.
+**Full documentation (Brazilian Portuguese): [README.pt-BR.md](README.pt-BR.md).**
 
-## Supported systems
+## Highlights
 
-| System | Status |
-|---|---|
-| Windows 10 22H2 (64-bit) | Target. Not yet verified. |
-| Windows 11 (64-bit) | Target. Not yet verified. |
-| Linux, macOS | Not implemented. The `core` crate is OS-independent to make it possible later. |
+- Hint labels over buttons, links, tabs, menu items, fields... Shift while completing a label = right click.
+- Taskbar support (Start, search, pinned/open apps, tray + hidden icons, clock, quick settings, notifications, task view), multi-monitor, auto-hide, per-monitor DPI.
+- Keyboard scroll mode (`Ctrl+Alt+S`, then `J K H L`, speeds `1`-`4` = 0.5x/1x/2x/4x, `Esc` to leave), continuous, smooth, optional acceleration.
+- Label appearance: independent background/text/border colours and opacities, font size/weight, padding, radius, real per-pixel transparency, live preview.
+- Profiles per application and per website (address read through UI Automation, never from the window title), site > app > global priority with per-option inheritance, import/export.
+- Settings window in Brazilian Portuguese, tray icon, autostart, single instance. No telemetry, no network, no admin rights.
 
-## Get it
+## Build (Windows)
 
-**Download a build** (no Rust needed): open the *Actions* tab on GitHub, pick
-the latest successful *CI* run, and download the `clickless-windows-x64`
-artifact. Windows SmartScreen may warn because the executable is unsigned.
-
-**Or build it** with [Rust](https://rustup.rs) 1.95 or newer:
+Rust 1.95+ (MSVC toolchain) and the Visual Studio Build Tools:
 
 ```powershell
-git clone https://github.com/RyanBarreto/Universal-keyboard-navigation
-cd Universal-keyboard-navigation
-cargo run --release -p clickless
+cargo build --release     # target\release\caxi.exe (icon and version info embedded)
+cargo test --workspace
 ```
 
-## Using it
+## Layout
 
-1. Start `clickless.exe`. The settings window opens and a tray icon appears.
-2. Click into any other program and press **Ctrl+Alt+F** (default).
-3. Type the letters shown over an element to activate it.
-   **Backspace** removes the last letter, **Esc** (or pressing the shortcut again) cancels.
-   Any other key (Tab, Enter, arrows…) also cancels and is passed to the app.
-4. Close the window to leave Clickless running in the tray. Use the tray icon
-   to reopen settings or quit.
+`crates/core` (pure logic: hints, hotkeys, config, profiles, scroll state machine, rasteriser) ·
+`crates/platform-windows` (engine thread, UI Automation, layered overlay, hooks, tray) ·
+`crates/caxi` (egui settings app, build script that embeds the icon) ·
+`assets` (logo and icons) · `tools/generate_icons.py`.
 
-Logs are written to `%APPDATA%\Clickless\clickless.log`.
-
-### Command line
-
-`clickless.exe --background` starts hidden in the tray (this is what "Start
-with Windows" registers).
-
-## Configuration file
-
-```toml
-alphabet = "asdfghjkl"        # letters/digits only, 4-36 unique characters
-hotkey = "Ctrl+Alt+F"         # Ctrl/Alt/Shift/Win + one key
-enabled = true
-start_with_windows = false
-synthetic_click_fallback = false
-```
-
-Invalid values are repaired individually; a damaged file is kept as `config.toml.bad`.
-
-## Known limitations
-
-- Windows blocks a normal process from automating **elevated (administrator)** windows.
-- Only the **active window** is scanned. Context menus and pop-ups that are
-  separate windows are not included.
-- Apps that draw their own UI (games, some Java/custom-rendered apps) expose little or nothing.
-- Chromium/Electron apps build their accessibility tree on demand; the first
-  scan right after opening such an app may find fewer elements.
-- On layouts that use AltGr (e.g. Brazilian ABNT2), `Ctrl+Alt+<letter>` can
-  steal characters typed with AltGr. The settings window warns about this.
-- Hint labels are typed with the letters/digits `A-Z 0-9`; the alphabet cannot contain accents or `ç`.
-- A grid/fallback mode for apps without accessibility support is not implemented yet.
-
-## Project layout
-
-```
-crates/core/              OS-independent: hint labels, hotkey model, config, element model
-crates/platform-windows/  engine thread: hotkey, UI Automation, overlay, key hook, tray, autostart
-crates/clickless/         the application: egui settings window, config store, logging
-docs/                     architecture, Windows test checklist, compatibility table
-```
-
-See [docs/architecture.md](docs/architecture.md) for design decisions.
-
-## Roadmap
-
-- [x] Core logic with tests
-- [x] Windows engine (draft, compiles, awaiting real-world testing)
-- [x] Settings GUI, persistence, tray, autostart
-- [ ] Verify on Windows 10 22H2 and Windows 11
-- [ ] Scan pop-up menus and child windows
-- [ ] Grid fallback mode for apps without accessibility
-- [ ] Scrolling and text-field helpers
-- [ ] Code signing and installer (winget / MSI)
-- [ ] Linux (X11, then Wayland)
-
-## Contributing
-
-See [CONTRIBUTING.md](CONTRIBUTING.md). Testing on real apps and filling in
-[docs/compatibility.md](docs/compatibility.md) is the most valuable help right now.
-
-## License
-
-[MIT](LICENSE)
+MIT licensed.
