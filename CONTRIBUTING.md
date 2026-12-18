@@ -4,9 +4,9 @@ Thanks for helping! Issues, app-compatibility reports and PRs are all welcome.
 
 ## Setup
 
-1. Install Rust 1.95 or newer via [rustup](https://rustup.rs).
+1. Install Rust 1.95 or newer via [rustup](https://rustup.rs). On Windows also install the Visual Studio Build Tools (C++ workload); `build.rs` embeds the icon with `winresource`.
 2. `cargo test --workspace` should pass on any OS.
-3. Windows code only compiles on Windows: `cargo check -p clickless-windows` (or, from another OS, add `--target x86_64-pc-windows-gnu`).
+3. Windows code only compiles on Windows: `cargo check -p caxi-windows` (or, from another OS, add `--target x86_64-pc-windows-gnu`).
 
 ## Before opening a PR
 
