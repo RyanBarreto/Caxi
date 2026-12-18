@@ -7,4 +7,4 @@ labels: bug
 **What happened:**
 **What you expected:**
 **Steps to reproduce:**
-**OS, display scaling, Clickless version:**
+**OS, display scaling, Caxi version:**
