@@ -65,6 +65,8 @@ overrides!(ScrollOverrides for ScrollSettings {
     horizontal: bool,
     delivery: ScrollDelivery,
     show_indicator: bool,
+    auto_hide_indicator: bool,
+    indicator_duration_ms: u32,
     exit_on_focus_change: bool,
     pass_through_in_text_fields: bool,
     keys: ScrollKeys,
@@ -208,6 +210,7 @@ impl Overrides {
                 sensitivity,
                 max_speed,
                 accel_time_ms,
+                indicator_duration_ms,
                 keys
             );
         }
@@ -369,5 +372,52 @@ mod tests {
         let w = s.repair("Global");
         assert!(w.len() >= 3);
         assert_eq!(s, Settings::default());
+    }
+
+    #[test]
+    fn indicator_overrides_apply_and_inherit() {
+        let mut o = Overrides::default();
+        o.scroll.auto_hide_indicator = Some(false);
+        o.scroll.indicator_duration_ms = Some(6000);
+        assert_eq!(o.count(), 2);
+        let mut s = Settings::default();
+        o.apply_to(&mut s);
+        assert!(!s.scroll.auto_hide_indicator);
+        assert_eq!(s.scroll.indicator_duration_ms, 6000);
+        assert!(s.scroll.show_indicator, "untouched field is inherited");
+        // Sparse serialisation: only what the profile changes is written.
+        let t = toml::to_string(&o).unwrap();
+        assert!(t.contains("auto_hide_indicator = false"), "{t}");
+        assert!(!t.contains("show_indicator"), "{t}");
+        assert_eq!(toml::from_str::<Overrides>(&t).unwrap(), o);
+    }
+
+    #[test]
+    fn profile_without_indicator_fields_still_loads_and_inherits() {
+        let old = "enabled = true\n[scroll]\nsensitivity = 20.0\n";
+        let o: Overrides = toml::from_str(old).unwrap();
+        assert_eq!(o.scroll.auto_hide_indicator, None);
+        assert_eq!(o.scroll.indicator_duration_ms, None);
+        let mut base = Settings::default();
+        base.scroll.indicator_duration_ms = 5000;
+        o.apply_to(&mut base);
+        assert_eq!(base.scroll.sensitivity, 20.0);
+        assert_eq!(
+            base.scroll.indicator_duration_ms, 5000,
+            "inherited from global"
+        );
+    }
+
+    #[test]
+    fn invalid_indicator_duration_in_a_profile_is_clamped() {
+        let mut o = Overrides::default();
+        o.scroll.indicator_duration_ms = Some(60_000);
+        let w = o.repair("Perfil X");
+        assert!(!w.is_empty());
+        assert_eq!(o.scroll.indicator_duration_ms, Some(10_000));
+        let mut o = Overrides::default();
+        o.scroll.indicator_duration_ms = Some(10);
+        o.repair("Perfil X");
+        assert_eq!(o.scroll.indicator_duration_ms, Some(1_000));
     }
 }

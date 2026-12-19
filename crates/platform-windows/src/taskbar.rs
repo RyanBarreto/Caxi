@@ -8,6 +8,7 @@ use std::time::{Duration, Instant};
 
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT, TRUE};
+use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
 use windows::Win32::Graphics::Gdi::{MonitorFromRect, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYEVENTF_KEYUP,
@@ -41,6 +42,63 @@ pub const SHELL_EXES: &[&str] = &[
 
 pub fn is_taskbar_class(c: &str) -> bool {
     TASKBAR_CLASSES.contains(&c)
+}
+
+/// True when the window is "cloaked" by the shell. Start, Search and other
+/// XAML shell hosts are never destroyed: when closed they stay *visible* to
+/// `IsWindowVisible` but cloaked, so visibility alone cannot tell an open menu
+/// from a closed one.
+pub fn is_cloaked(hwnd: HWND) -> bool {
+    let mut cloaked = 0u32;
+    let ok = unsafe {
+        DwmGetWindowAttribute(
+            hwnd,
+            DWMWA_CLOAKED,
+            &mut cloaked as *mut u32 as *mut _,
+            std::mem::size_of::<u32>() as u32,
+        )
+    };
+    ok.is_ok() && cloaked != 0
+}
+
+/// Is `hwnd` currently on screen (visible, not cloaked, not minimised, non-empty)?
+pub fn is_on_screen(hwnd: HWND) -> bool {
+    unsafe {
+        if hwnd.is_invalid() || !IsWindowVisible(hwnd).as_bool() || is_cloaked(hwnd) {
+            return false;
+        }
+        let mut r = RECT::default();
+        GetWindowRect(hwnd, &mut r).is_ok() && r.right > r.left && r.bottom > r.top
+    }
+}
+
+/// Every window of the Start menu / Search host processes that is on screen
+/// right now: the main surface (`Windows.UI.Core.CoreWindow` on Windows 10, the
+/// XAML host on 11) plus the pop-ups it opens (power menu, context menus,
+/// flyouts), which are separate top-level windows of the same process.
+/// Empty when the menu is closed.
+pub fn start_surfaces() -> Vec<HWND> {
+    struct Ctx {
+        out: Vec<HWND>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let ctx = &mut *(lp.0 as *mut Ctx);
+        // Cheap checks first: `exe_name` opens the process.
+        if is_on_screen(hwnd) && caxi_core::shell::is_start_host_exe(&exe_name(hwnd)) {
+            ctx.out.push(hwnd);
+        }
+        TRUE
+    }
+    let mut ctx = Ctx { out: Vec::new() };
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    ctx.out
+}
+
+/// True if `hwnd` belongs to the Start menu / Search host process.
+pub fn is_start_surface(hwnd: HWND) -> bool {
+    !hwnd.is_invalid() && caxi_core::shell::is_start_host_exe(&exe_name(hwnd))
 }
 
 fn visible_windows_with_class(classes: &[&str]) -> Vec<HWND> {

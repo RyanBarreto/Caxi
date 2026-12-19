@@ -14,11 +14,13 @@ pub mod profile;
 pub mod raster;
 pub mod scroll;
 pub mod settings;
+pub mod shell;
+pub mod theme;
 
 pub use appearance::{Appearance, LabelMetrics};
 pub use color::Rgb;
 pub use config::{Config, Loaded};
-pub use element::{dedupe_by_rect, Element, Rect, Role};
+pub use element::{dedupe_by_rect, dedupe_near, fingerprint, Element, Rect, Role};
 pub use hints::{
     generate_labels, validate_alphabet, AlphabetError, HintSet, MatchState, MAX_ALPHABET_LEN,
     MIN_ALPHABET_LEN,
@@ -28,5 +30,9 @@ pub use profile::{
     is_browser, normalize_exe, AppMatch, Matcher, ProcessInfo, Profile, Resolved, SiteInfo,
     SiteMatch,
 };
-pub use scroll::{Delta, ScrollAction, ScrollDelivery, ScrollKeys, ScrollSettings, Scroller};
+pub use scroll::{
+    indicator_key, Delta, IndicatorState, IndicatorTimer, ScrollAction, ScrollDelivery, ScrollKeys,
+    ScrollSettings, Scroller,
+};
 pub use settings::{Overrides, Settings};
+pub use theme::ThemeMode;

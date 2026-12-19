@@ -25,6 +25,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
 /// Upper bound on hints per scan (all sources together); keeps labels short and painting fast.
 pub const MAX_ELEMENTS: usize = 300;
 
+/// An element must have at least this share of its area inside the window to get a hint.
+const MIN_VISIBLE_PERCENT: i64 = 40;
+
 /// Which accessibility patterns an element advertised during the scan.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Capabilities {
@@ -140,16 +143,22 @@ pub fn scan(
             let Ok(r) = el.CachedBoundingRectangle() else {
                 continue;
             };
-            let rect = Rect::new(r.left, r.top, r.right, r.bottom);
-            if rect.is_empty() {
+            let full = Rect::new(r.left, r.top, r.right, r.bottom);
+            if full.is_empty() {
                 continue;
             }
-            // Ignore elements whose centre lies outside the window (scrolled
-            // out of view or belonging to an invisible border).
-            let (cx, cy) = rect.center();
-            if cx < window.left || cx > window.right || cy < window.top || cy > window.bottom {
-                continue;
-            }
+            // Keep only what lies inside the window: elements scrolled out of
+            // view or belonging to an invisible border are dropped, and a
+            // partly visible one is labelled (and clicked) where it can be seen.
+            let bounds = Rect::new(window.left, window.top, window.right, window.bottom);
+            let rect = if bounds.is_empty() {
+                full
+            } else {
+                match full.intersect(&bounds) {
+                    Some(v) if v.area() * 100 >= full.area() * MIN_VISIBLE_PERCENT => v,
+                    _ => continue,
+                }
+            };
 
             let caps = Capabilities {
                 invoke: cached_bool(&el, UIA_IsInvokePatternAvailablePropertyId),

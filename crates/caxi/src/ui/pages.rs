@@ -32,7 +32,7 @@ impl CaxiApp {
 
         let mut dismiss = false;
         for n in &self.notices {
-            ui.label(RichText::new(format!("Aviso: {n}")).color(WARN).small());
+            ui.label(RichText::new(format!("Aviso: {n}")).color(warn(ui)).small());
             dismiss = true;
         }
         if dismiss && ui.small_button("Dispensar avisos").clicked() {
@@ -43,7 +43,7 @@ impl CaxiApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (label, color) = if self.enabled {
-                    ("Ativo", OK)
+                    ("Ativo", ok(ui))
                 } else {
                     ("Desativado", Color32::GRAY)
                 };
@@ -63,7 +63,7 @@ impl CaxiApp {
                             ui.label(format!("Pressione {h} para {name}."));
                         }
                         (None, Some(p)) => {
-                            ui.label(RichText::new(p).color(ERR));
+                            ui.label(RichText::new(p).color(err(ui)));
                         }
                         (None, None) => {
                             ui.label(
@@ -76,7 +76,7 @@ impl CaxiApp {
                 ui.label(RichText::new("Os atalhos estão liberados para outros programas.").weak());
             }
             if self.scroll_active {
-                ui.label(RichText::new("Modo de rolagem ativo.").color(OK));
+                ui.label(RichText::new("Modo de rolagem ativo.").color(ok(ui)));
             }
             if let Some(c) = &self.context {
                 let mut t = format!("Contexto: {}", if c.app.is_empty() { "—" } else { &c.app });
@@ -90,10 +90,10 @@ impl CaxiApp {
                 ));
                 ui.label(RichText::new(t).small().weak());
             }
-            if let Some((ok, msg)) = &self.last_result {
+            if let Some((is_ok, msg)) = &self.last_result {
                 ui.label(
                     RichText::new(format!("Última ação: {msg}"))
-                        .color(if *ok { OK } else { WARN })
+                        .color(if *is_ok { ok(ui) } else { warn(ui) })
                         .small(),
                 );
             }
@@ -114,7 +114,7 @@ impl CaxiApp {
             self.set_autostart(auto);
         }
         if let Some(e) = &self.autostart_error {
-            ui.label(RichText::new(e).color(ERR).small());
+            ui.label(RichText::new(e).color(err(ui)).small());
         }
 
         ui.add_space(14.0);
@@ -146,12 +146,35 @@ impl CaxiApp {
     // ───────────── Aparência / Atalhos / Rolagem (perfil global) ─────────────
 
     pub fn page_appearance(&mut self, ui: &mut Ui) {
-        title(ui, "Aparência", "Como as etiquetas aparecem sobre os elementos. Vale para o perfil global; perfis podem mudar isso em Perfis.");
+        title(ui, "Aparência", "Tema da janela de configurações e aparência das etiquetas. As etiquetas valem para o perfil global; perfis podem mudar isso em Perfis.");
+        self.theme_section(ui);
+        ui.add_space(6.0);
+        ui.heading("Etiquetas");
         appearance_form(
             ui,
             &mut Form::Direct(&mut self.draft.global),
             &mut self.preview_request,
         );
+    }
+
+    /// "Tema da interface": independent of the hint-label colours below.
+    fn theme_section(&mut self, ui: &mut Ui) {
+        ui.heading("Tema da interface");
+        let mut mode = self.draft.theme;
+        ui.horizontal(|ui| {
+            for m in caxi_core::ThemeMode::ALL {
+                ui.radio_value(&mut mode, m, m.label());
+            }
+        });
+        ui.label(
+            RichText::new("Muda só esta janela; as cores das etiquetas não são afetadas.")
+                .small()
+                .weak(),
+        );
+        if mode != self.draft.theme {
+            let ctx = ui.ctx().clone();
+            self.set_theme(&ctx, mode);
+        }
     }
 
     pub fn page_shortcuts(&mut self, ui: &mut Ui) {
@@ -208,10 +231,10 @@ impl CaxiApp {
 
         section(ui, "Bandeja do sistema");
         ui.label(if self.tray_available {
-            RichText::new("Ícone da bandeja ativo.").color(OK)
+            RichText::new("Ícone da bandeja ativo.").color(ok(ui))
         } else {
             RichText::new("Ícone da bandeja indisponível: a janela só é minimizada ao fechar.")
-                .color(WARN)
+                .color(warn(ui))
         });
         hint(ui, "O Caxi não exige privilégios de administrador. Janelas de programas executados como administrador não podem ser lidas por um programa comum (limitação do Windows).");
     }
@@ -242,7 +265,7 @@ impl CaxiApp {
                 self.confirm_reset = true;
             }
         } else {
-            ui.label(RichText::new("Isto apaga todos os perfis e volta tudo ao padrão (a inicialização com o Windows é mantida).").color(WARN));
+            ui.label(RichText::new("Isto apaga todos os perfis e volta tudo ao padrão (a inicialização com o Windows é mantida).").color(warn(ui)));
             ui.horizontal(|ui| {
                 if ui.button("Sim, restaurar").clicked() {
                     self.confirm_reset = false;
@@ -289,8 +312,12 @@ impl CaxiApp {
     pub fn page_profiles(&mut self, ui: &mut Ui, ctx: &egui::Context) {
         title(ui, "Perfis", "Configurações diferentes por aplicativo ou site. O perfil do site vence o do aplicativo, que vence o global; cada perfil só altera o que você personalizar.");
         self.profile_toolbar(ui, ctx);
-        if let Some((ok, m)) = &self.profile_message {
-            ui.label(RichText::new(m).color(if *ok { OK } else { ERR }).small());
+        if let Some((is_ok, m)) = &self.profile_message {
+            ui.label(
+                RichText::new(m)
+                    .color(if *is_ok { ok(ui) } else { err(ui) })
+                    .small(),
+            );
         }
         self.context_shortcuts(ui);
         ui.add_space(6.0);
@@ -434,7 +461,7 @@ impl CaxiApp {
         if let Some(i) = self.confirm_delete {
             if let Some(name) = self.draft.profiles.get(i).map(|p| p.name.clone()) {
                 ui.horizontal(|ui| {
-                    ui.label(RichText::new(format!("Excluir o perfil “{name}”?")).color(WARN));
+                    ui.label(RichText::new(format!("Excluir o perfil “{name}”?")).color(warn(ui)));
                     if ui.button("Sim, excluir").clicked() {
                         self.draft.profiles.remove(i);
                         self.selected_profile = None;

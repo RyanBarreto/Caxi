@@ -7,6 +7,7 @@ use serde::{Deserialize, Serialize};
 use crate::hotkey::Hotkey;
 use crate::profile::{self, ProcessInfo, Profile, Resolved, SiteInfo};
 use crate::settings::Settings;
+use crate::theme::ThemeMode;
 
 pub const CONFIG_VERSION: u32 = 2;
 
@@ -30,6 +31,8 @@ pub struct Config {
     /// After activating a taskbar item that opens a flyout (Start, hidden
     /// icons, quick settings…), label the flyout automatically.
     pub taskbar_follow_up: bool,
+    /// Colour scheme of the settings window (not of the hint labels).
+    pub theme: ThemeMode,
     /// The global profile: every option, used wherever no profile overrides it.
     pub global: Settings,
     pub profiles: Vec<Profile>,
@@ -44,6 +47,7 @@ impl Default for Config {
             synthetic_click_fallback: false,
             include_taskbar: true,
             taskbar_follow_up: true,
+            theme: ThemeMode::default(),
             global: Settings::default(),
             profiles: Vec::new(),
         }
@@ -306,7 +310,8 @@ fn salvage(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
             | "start_with_windows"
             | "synthetic_click_fallback"
             | "include_taskbar"
-            | "taskbar_follow_up" => {
+            | "taskbar_follow_up"
+            | "theme" => {
                 if let Some(p) = one(k, v) {
                     match k.as_str() {
                         "enabled" => c.enabled = p.enabled,
@@ -315,6 +320,7 @@ fn salvage(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
                             c.synthetic_click_fallback = p.synthetic_click_fallback
                         }
                         "include_taskbar" => c.include_taskbar = p.include_taskbar,
+                        "theme" => c.theme = p.theme,
                         _ => c.taskbar_follow_up = p.taskbar_follow_up,
                     }
                 }

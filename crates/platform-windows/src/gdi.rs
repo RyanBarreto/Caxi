@@ -276,6 +276,13 @@ impl Layered {
     /// Sends the DIB to the compositor and makes sure the window is shown
     /// without ever activating it.
     pub fn present(&self) {
+        self.present_alpha(255);
+    }
+
+    /// Like [`Layered::present`] with an overall opacity (`255` = as drawn).
+    /// Only the blend changes, so it is cheap enough to run every frame of a
+    /// fade-out: nothing is redrawn.
+    pub fn present_alpha(&self, alpha: u8) {
         unsafe {
             let pos = POINT {
                 x: self.bounds.left,
@@ -289,7 +296,7 @@ impl Layered {
             let blend = BLENDFUNCTION {
                 BlendOp: AC_SRC_OVER as u8,
                 BlendFlags: 0,
-                SourceConstantAlpha: 255,
+                SourceConstantAlpha: alpha,
                 AlphaFormat: AC_SRC_ALPHA as u8,
             };
             if let Err(e) = UpdateLayeredWindow(
@@ -305,7 +312,26 @@ impl Layered {
             ) {
                 log::warn!("UpdateLayeredWindow failed: {e}");
             }
+            // Shell surfaces (Start, search) are top-most too and the one shown
+            // last wins: put the overlay back above them, without activating
+            // anything (so the menu underneath never loses the focus).
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW,
+            );
             let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE); // never SetForegroundWindow here
+        }
+    }
+
+    /// Hides the window without destroying it (it can be presented again).
+    pub fn hide(&self) {
+        unsafe {
+            let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
     }
 }

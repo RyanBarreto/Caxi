@@ -100,6 +100,8 @@ pub struct Indicator {
     font: Font,
     dc: TextDc,
     scale: f32,
+    /// Opacity currently on screen (0 = hidden). Avoids repeating identical updates.
+    shown_alpha: u8,
 }
 
 impl Indicator {
@@ -115,6 +117,7 @@ impl Indicator {
             font: Font::new((14.0 * scale).round() as i32, 600),
             dc: TextDc::new(),
             scale,
+            shown_alpha: 0,
         })
     }
 
@@ -155,5 +158,34 @@ impl Indicator {
             1.0,
         );
         self.win.present();
+        self.shown_alpha = 255;
+    }
+
+    /// Changes only the opacity of what is already drawn (one step of the
+    /// fade-out). `0` hides the window.
+    pub fn set_opacity(&mut self, alpha: u8) {
+        if alpha == self.shown_alpha {
+            return;
+        }
+        if alpha == 0 {
+            self.win.hide();
+        } else {
+            self.win.present_alpha(alpha);
+        }
+        self.shown_alpha = alpha;
+    }
+
+    /// Hides the indicator immediately (no fade).
+    pub fn hide(&mut self) {
+        self.set_opacity(0);
+    }
+
+    pub fn is_shown(&self) -> bool {
+        self.shown_alpha != 0
+    }
+
+    /// Fully visible (not hidden, not mid-fade).
+    pub fn is_opaque(&self) -> bool {
+        self.shown_alpha == 255
     }
 }

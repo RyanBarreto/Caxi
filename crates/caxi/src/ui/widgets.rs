@@ -3,13 +3,12 @@
 
 use caxi_core::{Hotkey, Key, Rgb};
 use caxi_windows::Command;
-use eframe::egui::{self, Color32, RichText, Ui};
+use eframe::egui::{self, RichText, Ui};
+
+pub use super::theme::{err, ok, warn};
 
 use crate::{capture, text};
 
-pub const OK: Color32 = Color32::from_rgb(0x2E, 0x8B, 0x3E);
-pub const WARN: Color32 = Color32::from_rgb(0xD9, 0x77, 0x06);
-pub const ERR: Color32 = Color32::from_rgb(0xDC, 0x26, 0x26);
 const LABEL_WIDTH: f32 = 270.0;
 
 /// State shared by the shortcut controls: which one is listening for keys, and
@@ -116,7 +115,7 @@ pub fn color_field(ui: &mut Ui, c: &mut Rgb) {
             .text_color(if valid {
                 ui.visuals().text_color()
             } else {
-                ERR
+                err(ui)
             }),
     );
     if resp.has_focus() {
@@ -148,7 +147,9 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
         ui.horizontal(|ui| {
             ui.label(RichText::new(hk.to_string()).monospace().size(15.0));
             if listening {
-                ui.label(RichText::new("Pressione a nova combinação (Esc cancela)…").color(WARN));
+                ui.label(
+                    RichText::new("Pressione a nova combinação (Esc cancela)…").color(warn(ui)),
+                );
                 let events = ui.ctx().input(|i| i.events.clone());
                 if let Some(result) = capture::from_events(&events) {
                     sx.stop();
@@ -196,7 +197,7 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
             ui.data_mut(|d| d.insert_temp(typed_id, buf));
         });
         if let Some(e) = ui.data_mut(|d| d.get_temp::<String>(err_id)) {
-            ui.label(RichText::new(e).small().color(ERR));
+            ui.label(RichText::new(e).small().color(err(ui)));
         }
     });
 }
@@ -206,7 +207,7 @@ pub fn key_field(ui: &mut Ui, sx: &mut Sx, id: &str, k: &mut Key) {
     let listening = sx.capture.as_deref() == Some(id);
     ui.horizontal(|ui| {
         if listening {
-            ui.label(RichText::new("Pressione uma tecla…").color(WARN));
+            ui.label(RichText::new("Pressione uma tecla…").color(warn(ui)));
             let events = ui.ctx().input(|i| i.events.clone());
             if let Some(new) = capture::single_key(&events) {
                 *k = new;

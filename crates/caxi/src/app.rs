@@ -14,7 +14,8 @@ use caxi_windows::{
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
 
 use crate::settings::ConfigStore;
-use crate::ui::widgets::{Sx, ERR, OK, WARN};
+use crate::ui::theme::{self, err, ok, warn};
+use crate::ui::widgets::Sx;
 use crate::{branding, text, validate};
 
 /// Also used by a second instance to find and raise this window.
@@ -96,22 +97,6 @@ fn tray_image(active: bool) -> TrayIconImage {
     }
 }
 
-fn apply_style(ctx: &egui::Context) {
-    ctx.all_styles_mut(|style| {
-        style.spacing.item_spacing = egui::vec2(10.0, 8.0);
-        style.spacing.button_padding = egui::vec2(12.0, 5.0);
-        style.spacing.slider_width = 190.0;
-        let green = Color32::from_rgb(branding::GREEN[0], branding::GREEN[1], branding::GREEN[2]);
-        style.visuals.selection.bg_fill = green;
-        style.visuals.hyperlink_color = green;
-        let r = egui::CornerRadius::same(7);
-        style.visuals.widgets.noninteractive.corner_radius = r;
-        style.visuals.widgets.inactive.corner_radius = r;
-        style.visuals.widgets.hovered.corner_radius = r;
-        style.visuals.widgets.active.corner_radius = r;
-    });
-}
-
 impl CaxiApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
@@ -119,7 +104,7 @@ impl CaxiApp {
         notices: Vec<String>,
     ) -> Result<Self, String> {
         let cfg = store.get();
-        apply_style(&cc.egui_ctx);
+        theme::apply(&cc.egui_ctx, cfg.theme);
 
         // Keep the registry entry pointing at the current exe (it may have been
         // moved), and retire the entry the old Clickless name left behind.
@@ -238,6 +223,12 @@ impl CaxiApp {
             .update(|c| change(c))
             .err()
             .map(|e| format!("Não foi possível salvar as configurações: {e}"));
+    }
+
+    /// Switches the interface theme at once and remembers the choice.
+    pub fn set_theme(&mut self, ctx: &egui::Context, mode: caxi_core::ThemeMode) {
+        theme::apply(ctx, mode);
+        self.save_now(|c| c.theme = mode);
     }
 
     pub fn set_autostart(&mut self, on: bool) {
@@ -422,7 +413,7 @@ impl CaxiApp {
             ui.vertical(|ui| {
                 ui.label(RichText::new("Caxi").strong().size(20.0));
                 let (txt, col) = if self.enabled {
-                    ("Ativo", OK)
+                    ("Ativo", ok(ui))
                 } else {
                     ("Desativado", Color32::GRAY)
                 };
@@ -452,11 +443,11 @@ impl CaxiApp {
         ui.add_space(6.0);
         if !problems.is_empty() {
             for p in &problems {
-                ui.label(RichText::new(format!("⚠ {p}")).small().color(ERR));
+                ui.label(RichText::new(format!("⚠ {p}")).small().color(err(ui)));
             }
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Há alterações não aplicadas.").color(WARN));
+            ui.label(RichText::new("Há alterações não aplicadas.").color(warn(ui)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can = problems.is_empty() && self.is_dirty();
                 if ui
@@ -514,9 +505,14 @@ impl eframe::App for CaxiApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        let mut nav_frame = egui::Frame::side_top_panel(ui.style());
+        if let Some(c) = theme::sidebar_fill(ui) {
+            nav_frame = nav_frame.fill(c);
+        }
         egui::Panel::left("nav")
             .exact_size(200.0)
             .resizable(false)
+            .frame(nav_frame)
             .show(ui, |ui| self.nav(ui));
 
         let show_bar = self.is_dirty() || !self.problems().is_empty();
@@ -541,7 +537,7 @@ impl eframe::App for CaxiApp {
                     }
                     if let Some(e) = &self.save_error {
                         ui.add_space(8.0);
-                        ui.label(RichText::new(e).color(ERR));
+                        ui.label(RichText::new(e).color(err(ui)));
                     }
                 });
         });

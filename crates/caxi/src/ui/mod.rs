@@ -4,4 +4,5 @@
 pub mod forms;
 pub mod pages;
 pub mod preview;
+pub mod theme;
 pub mod widgets;

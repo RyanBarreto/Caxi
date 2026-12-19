@@ -19,9 +19,11 @@ use std::sync::Arc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
+use caxi_core::shell::{FollowUp, LiveRefresh};
 use caxi_core::{
-    dedupe_by_rect, is_browser, Appearance, Config, HintSet, Hotkey, MatchState, Rect, Resolved,
-    ScrollAction, ScrollDelivery, ScrollSettings, Scroller, Settings, SiteInfo,
+    dedupe_near, fingerprint, indicator_key, is_browser, Appearance, Config, Element, HintSet,
+    Hotkey, IndicatorState, IndicatorTimer, MatchState, Rect, Resolved, ScrollAction,
+    ScrollDelivery, ScrollSettings, Scroller, Settings, SiteInfo,
 };
 use windows::core::HRESULT;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -56,7 +58,6 @@ const SCROLL_TICK: u32 = 16; // ms
 const SCAN_TIMEOUT: Duration = Duration::from_secs(10);
 const IDLE_TIMEOUT: Duration = Duration::from_secs(20);
 const FORCE_EXIT_AFTER: Duration = Duration::from_secs(3);
-const FOLLOW_UP_DELAY: Duration = Duration::from_millis(350);
 const PROBE_EVERY: Duration = Duration::from_millis(500);
 const RETARGET_AFTER_IDLE: Duration = Duration::from_secs(2);
 const PREVIEW_FOR: Duration = Duration::from_secs(4);
@@ -226,14 +227,23 @@ enum ScanKind {
     Taskbar,
 }
 
+#[derive(Clone, Copy)]
 struct ScanRequest {
     kind: ScanKind,
     target: isize,
     include_taskbar: bool,
     need_site: bool,
+    /// May reveal an auto-hidden taskbar (never for background refreshes).
+    reveal: bool,
 }
 
+/// `wParam` of [`WM_APP_ACTIVATED`]: where the activated element lived.
+const ORIGIN_OTHER: usize = 0;
+const ORIGIN_TASKBAR: usize = 1;
+const ORIGIN_START: usize = 2;
+
 struct ScanOutput {
+    request: ScanRequest,
     items: Vec<Scanned>,
     site: Option<SiteInfo>,
     /// Window that had the focus before an auto-hidden taskbar was revealed.
@@ -252,6 +262,16 @@ struct HintSession {
     started: Instant,
     last_input: Instant,
     revealed_from: Option<isize>,
+    /// What was scanned, so a live session can scan the same thing again.
+    request: ScanRequest,
+    appearance: Appearance,
+    alphabet: String,
+    /// Start menu / search windows on screen when the session began. Non-empty
+    /// makes this a *live* session: it follows the menu (refresh, closing).
+    surfaces: Vec<isize>,
+    live: Option<LiveRefresh>,
+    /// `scan_seq` of the background re-scan in flight, if any.
+    refresh_seq: Option<u64>,
 }
 
 enum Phase {
@@ -345,6 +365,13 @@ struct ScrollSession {
     probe_inflight: bool,
     paused_for_typing: bool,
     want_areas: bool,
+    /// When the indicator is shown, fading and hidden.
+    timer: IndicatorTimer,
+    /// What the indicator currently says (text, dimmed).
+    text: (String, bool),
+    indicator_failed: bool,
+    /// The window being scrolled belongs to the Start menu / search host.
+    shell_target: bool,
 }
 
 struct Slot {
@@ -377,6 +404,9 @@ struct Engine {
     scroll_seq: u64,
     preview: Option<(Overlay, Instant)>,
     follow_up_at: Option<Instant>,
+    follow_up_state: FollowUp,
+    /// The scan in progress was started by a follow-up (not by a shortcut).
+    scan_is_follow_up: bool,
     /// Main key of the shortcut that started the current scan (0 = none, e.g. a follow-up scan).
     trigger_vk: u32,
 
@@ -388,6 +418,8 @@ struct Engine {
     tray: Option<Tray>,
     timer: Option<usize>,
     scroll_timer: Option<usize>,
+    /// One-shot / frame timer of the scroll indicator (auto-hide and fade-out).
+    indicator_timer: Option<usize>,
     quit_deadline: Option<Instant>,
 }
 
@@ -446,6 +478,8 @@ fn run(
         scroll_seq: 0,
         preview: None,
         follow_up_at: None,
+        follow_up_state: FollowUp::new(),
+        scan_is_follow_up: false,
         trigger_vk: 0,
         watcher: None,
         suspended: false,
@@ -466,6 +500,7 @@ fn run(
         tray: None,
         timer: None,
         scroll_timer: None,
+        indicator_timer: None,
         quit_deadline: None,
     };
     eng.start();
@@ -484,7 +519,7 @@ fn run(
                 }
             }
             WM_APP_SCAN_DONE => eng.on_scan_done(),
-            WM_APP_ACTIVATED => eng.on_activated(msg.wParam.0 != 0),
+            WM_APP_ACTIVATED => eng.on_activated(msg.wParam.0),
             WM_APP_PROBE_DONE => eng.on_probe_done(),
             WM_APP_FOREGROUND => eng.on_foreground_changed(HWND(msg.wParam.0 as *mut _)),
             WM_APP_HINT_KEY => eng.on_hint_key(msg.wParam.0 as u32),
@@ -494,6 +529,8 @@ fn run(
                 let id = Some(msg.wParam.0);
                 if id == eng.scroll_timer {
                     eng.on_scroll_tick();
+                } else if id == eng.indicator_timer {
+                    eng.on_indicator_timer();
                 } else if id == eng.timer && eng.on_tick() {
                     break 'outer;
                 }
@@ -568,9 +605,13 @@ impl Engine {
             self.unregister(k);
         }
         self.tray = None;
-        for t in [self.timer.take(), self.scroll_timer.take()]
-            .into_iter()
-            .flatten()
+        for t in [
+            self.timer.take(),
+            self.scroll_timer.take(),
+            self.indicator_timer.take(),
+        ]
+        .into_iter()
+        .flatten()
         {
             unsafe {
                 let _ = KillTimer(None, t);
@@ -613,8 +654,12 @@ impl Engine {
         if let Some(s) = &mut self.scroll {
             let settings = self.fg.resolved.settings.scroll.clone();
             s.scroller.reconfigure(settings.clone());
+            let now_ms = s.started.elapsed().as_millis() as u64;
+            s.timer.reconfigure(&settings, now_ms);
             s.settings = settings;
         }
+        // New indicator options take effect at once (shown, hidden or re-timed).
+        self.update_indicator();
     }
 
     fn set_enabled(&mut self, enabled: bool) {
@@ -894,14 +939,14 @@ impl Engine {
             ScanKind::Taskbar => settings.taskbar_hotkey.key,
         });
         let include_taskbar = kind == ScanKind::Window && self.config.include_taskbar;
-        self.start_scan(kind, include_taskbar);
+        self.start_scan(kind, include_taskbar, false);
     }
 
-    fn start_scan(&mut self, kind: ScanKind, include_taskbar: bool) {
-        let Some(automation) = self.automation.clone() else {
+    fn start_scan(&mut self, kind: ScanKind, include_taskbar: bool, follow_up: bool) {
+        if self.automation.is_none() {
             self.emit(Event::ScanFailed("UI Automation is not available".into()));
             return;
-        };
+        }
         let target = unsafe { GetForegroundWindow() };
         if target.is_invalid() && kind == ScanKind::Window {
             return;
@@ -913,23 +958,32 @@ impl Engine {
             return;
         }
         let need_site = self.config.has_site_profiles() && is_browser(&self.fg.process.exe);
-        self.scan_seq += 1;
-        let seq = self.scan_seq;
-        self.phase = Phase::Scanning {
-            seq,
-            started: Instant::now(),
-        };
-        self.ensure_timer();
-
         let req = ScanRequest {
             kind,
             target: target.0 as isize,
             include_taskbar,
             need_site,
+            reveal: true,
         };
+        let Some(seq) = self.spawn_scan(req) else {
+            return;
+        };
+        self.scan_is_follow_up = follow_up;
+        self.phase = Phase::Scanning {
+            seq,
+            started: Instant::now(),
+        };
+        self.ensure_timer();
+    }
+
+    /// Runs [`scan_job`] on a worker thread; the answer arrives as
+    /// `WM_APP_SCAN_DONE` tagged with the returned sequence number.
+    fn spawn_scan(&mut self, req: ScanRequest) -> Option<u64> {
+        let automation = SendBox(self.automation.clone()?);
+        self.scan_seq += 1;
+        let seq = self.scan_seq;
         let tx = self.scan_tx.clone();
         let tid = self.thread_id;
-        let automation = SendBox(automation);
         thread::spawn(move || {
             let automation = automation;
             unsafe {
@@ -941,10 +995,16 @@ impl Engine {
                 let _ = PostThreadMessageW(tid, WM_APP_SCAN_DONE, WPARAM(0), LPARAM(0));
             }
         });
+        Some(seq)
     }
 
     fn on_scan_done(&mut self) {
         while let Ok((seq, SendBox(result))) = self.scan_rx.try_recv() {
+            // A background refresh of the labels over the Start menu?
+            if matches!(&self.phase, Phase::Hinting(s) if s.refresh_seq == Some(seq)) {
+                self.on_refresh_done(result);
+                continue;
+            }
             let current = matches!(self.phase, Phase::Scanning { seq: s, .. } if s == seq);
             if !current {
                 continue; // timed out or cancelled meanwhile
@@ -952,10 +1012,32 @@ impl Engine {
             self.phase = Phase::Idle;
             match result {
                 Err(e) => {
+                    self.scan_is_follow_up = false;
                     log::warn!("scan failed: {e}");
                     self.emit(Event::ScanFailed(e));
                 }
-                Ok(out) => self.begin_hinting(out),
+                Ok(out) => {
+                    // The flyout a taskbar item opened can be on screen before its
+                    // accessibility tree has any content: look again a few times
+                    // instead of showing only the taskbar (or "nothing found").
+                    let surface_items = out
+                        .items
+                        .iter()
+                        .filter(|i| i.source == Source::Window)
+                        .count();
+                    if self.scan_is_follow_up && self.follow_up_state.should_retry(surface_items) {
+                        log::debug!(
+                            "follow-up found {surface_items} item(s) in the flyout; trying again"
+                        );
+                        if let Some(h) = out.revealed_from {
+                            taskbar::restore_foreground(HWND(h as *mut _));
+                        }
+                        self.schedule_follow_up();
+                    } else {
+                        self.scan_is_follow_up = false;
+                        self.begin_hinting(out);
+                    }
+                }
             }
         }
         self.stop_timer_if_idle();
@@ -963,6 +1045,7 @@ impl Engine {
 
     fn begin_hinting(&mut self, out: ScanOutput) {
         let ScanOutput {
+            request,
             items,
             site,
             revealed_from,
@@ -989,11 +1072,8 @@ impl Engine {
         }
         let settings = resolved.settings;
 
-        // Several UIA nodes can share one rectangle; keep one hint per spot.
-        let infos: Vec<_> = items.iter().map(|s| s.info.clone()).collect();
-        let keep = dedupe_by_rect(&infos);
-        let mut slots: Vec<Option<Scanned>> = items.into_iter().map(Some).collect();
-        let items: Vec<Scanned> = keep.into_iter().filter_map(|i| slots[i].take()).collect();
+        // Several UIA nodes can share (almost) one rectangle; keep one hint per spot.
+        let items = dedupe_items(items);
         if items.is_empty() {
             self.emit(Event::NothingFound);
             give_back_focus();
@@ -1009,10 +1089,7 @@ impl Engine {
             give_back_focus();
             return;
         }
-        let labelled = (0..items.len())
-            .map(|i| (items[i].info.rect, hints.label(i).to_string()))
-            .collect();
-        let overlay = match Overlay::show(labelled, &settings.appearance) {
+        let overlay = match Overlay::show(labels_of(&items, &hints), &settings.appearance) {
             Ok(o) => o,
             Err(e) => {
                 log::error!("overlay failed: {e}");
@@ -1029,6 +1106,12 @@ impl Engine {
             }
         };
         let now = Instant::now();
+        // A session over the Start menu follows it while it is open.
+        let surfaces: Vec<isize> = taskbar::start_surfaces()
+            .into_iter()
+            .map(|h| h.0 as isize)
+            .collect();
+        let live = (!surfaces.is_empty()).then(|| LiveRefresh::new(fingerprint_of(&items), 0));
         self.phase = Phase::Hinting(Box::new(HintSession {
             items,
             hints,
@@ -1039,8 +1122,85 @@ impl Engine {
             started: now,
             last_input: now,
             revealed_from,
+            request,
+            appearance: settings.appearance,
+            alphabet: settings.alphabet,
+            surfaces,
+            live,
+            refresh_seq: None,
         }));
         self.ensure_timer();
+    }
+
+    /// Re-reads the Start menu in the background if it is time to (see [`LiveRefresh`]).
+    fn maybe_refresh(&mut self) {
+        let req = match &self.phase {
+            Phase::Hinting(s) => {
+                let now_ms = s.started.elapsed().as_millis() as u64;
+                match &s.live {
+                    Some(l) if l.due(now_ms, s.typed.is_empty()) => ScanRequest {
+                        need_site: false,
+                        reveal: false,
+                        ..s.request
+                    },
+                    _ => return,
+                }
+            }
+            _ => return,
+        };
+        let Some(seq) = self.spawn_scan(req) else {
+            return;
+        };
+        if let Phase::Hinting(s) = &mut self.phase {
+            let now_ms = s.started.elapsed().as_millis() as u64;
+            s.refresh_seq = Some(seq);
+            if let Some(l) = &mut s.live {
+                l.started(now_ms);
+            }
+        }
+    }
+
+    /// A background re-scan finished: replace the labels only if the menu
+    /// content changed and the user has not started typing a label.
+    fn on_refresh_done(&mut self, result: ScanResult) {
+        let mut menu_closed = false;
+        if let Phase::Hinting(s) = &mut self.phase {
+            s.refresh_seq = None;
+            let now_ms = s.started.elapsed().as_millis() as u64;
+            if let Some(live) = s.live.as_mut() {
+                let items = match result {
+                    // Typing started meanwhile: labels must not move under the user.
+                    Ok(out) if s.typed.is_empty() => dedupe_items(out.items),
+                    _ => Vec::new(),
+                };
+                if items.is_empty() {
+                    live.failed(now_ms);
+                } else if live.finished(fingerprint_of(&items), now_ms) {
+                    let fresh: Vec<isize> = taskbar::start_surfaces()
+                        .into_iter()
+                        .map(|h| h.0 as isize)
+                        .collect();
+                    let hints = HintSet::new(&s.alphabet, items.len());
+                    if fresh.is_empty() {
+                        menu_closed = true;
+                    } else if hints.len() == items.len() {
+                        match Overlay::show(labels_of(&items, &hints), &s.appearance) {
+                            Ok(o) => {
+                                log::debug!("start menu changed: {} labels", items.len());
+                                s.overlay = o; // the old overlay is dropped after the new one is up
+                                s.items = items;
+                                s.hints = hints;
+                                s.surfaces = fresh;
+                            }
+                            Err(e) => log::warn!("could not refresh the labels: {e}"),
+                        }
+                    }
+                }
+            }
+        }
+        if menu_closed {
+            self.end_session();
+        }
     }
 
     fn end_session(&mut self) {
@@ -1094,6 +1254,7 @@ impl Engine {
             mut items,
             overlay,
             _hook,
+            surfaces,
             ..
         } = *session;
         let context_menu = unsafe { GetAsyncKeyState(VK_SHIFT.0 as i32) as u16 & 0x8000 != 0 };
@@ -1104,6 +1265,7 @@ impl Engine {
         let item = items.swap_remove(index);
         drop(items);
         let taskbar_item = item.source == Source::Taskbar;
+        let from_start = !surfaces.is_empty();
         let name = if item.info.name.is_empty() {
             format!("{:?}", item.info.role)
         } else {
@@ -1135,41 +1297,71 @@ impl Engine {
             notify();
             if ok {
                 unsafe {
-                    let _ = PostThreadMessageW(
-                        tid,
-                        WM_APP_ACTIVATED,
-                        WPARAM(usize::from(taskbar_item && !context_menu)),
-                        LPARAM(0),
-                    );
+                    let origin = if context_menu {
+                        ORIGIN_OTHER
+                    } else if taskbar_item {
+                        ORIGIN_TASKBAR
+                    } else if from_start {
+                        ORIGIN_START
+                    } else {
+                        ORIGIN_OTHER
+                    };
+                    let _ = PostThreadMessageW(tid, WM_APP_ACTIVATED, WPARAM(origin), LPARAM(0));
                 }
             }
         });
     }
 
-    fn on_activated(&mut self, from_taskbar: bool) {
-        if from_taskbar && self.config.taskbar_follow_up {
-            self.follow_up_at = Some(Instant::now() + FOLLOW_UP_DELAY);
-            self.ensure_timer();
+    fn on_activated(&mut self, origin: usize) {
+        // Taskbar items open flyouts (Start, hidden icons…); items of the Start
+        // menu itself can expand a folder or open the power menu. In both cases
+        // the user keeps navigating by keyboard without pressing a shortcut.
+        if matches!(origin, ORIGIN_TASKBAR | ORIGIN_START) && self.config.taskbar_follow_up {
+            self.follow_up_state = FollowUp::new();
+            self.schedule_follow_up();
         }
     }
 
-    /// After a taskbar item opened a shell flyout (Start, hidden icons, quick
-    /// settings, calendar…), label that flyout without another shortcut.
+    /// Arms the next look at the shell flyouts, or gives up when the schedule is spent.
+    fn schedule_follow_up(&mut self) {
+        match self.follow_up_state.next_delay_ms() {
+            Some(ms) => {
+                self.follow_up_at = Some(Instant::now() + Duration::from_millis(ms));
+                self.ensure_timer();
+            }
+            None => {
+                self.follow_up_at = None;
+                self.scan_is_follow_up = false;
+            }
+        }
+    }
+
+    /// After a taskbar item (or a Start-menu item) opened a shell flyout (Start,
+    /// hidden icons, quick settings, calendar…), label that flyout without
+    /// another shortcut. The flyout may be slow to appear and to fill its
+    /// accessibility tree, so this looks again a few times (see [`FollowUp`]).
     fn follow_up(&mut self) {
-        if !matches!(self.phase, Phase::Idle) || !self.config.enabled {
+        if !self.config.enabled {
             return;
+        }
+        if !matches!(self.phase, Phase::Idle) {
+            return; // the user is already in hint mode: nothing to follow
         }
         let fg = unsafe { GetForegroundWindow() };
-        let flyout_open = !taskbar::flyouts().is_empty();
-        if fg.is_invalid() || !(flyout_open || taskbar::is_shell_window(fg)) {
+        let flyout_open = !taskbar::start_surfaces().is_empty() || !taskbar::flyouts().is_empty();
+        let fg_is_taskbar = !fg.is_invalid() && taskbar::is_taskbar_class(&process::class_name(fg));
+        let fg_is_flyout = !fg.is_invalid() && !fg_is_taskbar && taskbar::is_shell_window(fg);
+        if flyout_open || fg_is_flyout {
+            self.trigger_vk = 0;
+            self.start_scan(ScanKind::Taskbar, false, true);
             return;
         }
-        // A bare taskbar window in front means nothing opened.
-        if taskbar::is_taskbar_class(&process::class_name(fg)) && !flyout_open {
-            return;
+        // Nothing on screen yet. While the taskbar (or nothing) still has the
+        // focus the flyout may simply be slow; if an ordinary window took the
+        // focus, the item just switched applications and there is nothing to follow.
+        if fg.is_invalid() || fg_is_taskbar {
+            self.schedule_follow_up();
         }
-        self.trigger_vk = 0;
-        self.start_scan(ScanKind::Taskbar, false);
     }
 
     // ───────── periodic checks ─────────
@@ -1203,9 +1395,24 @@ impl Engine {
             }
             Phase::Hinting(s) => {
                 let fg = unsafe { GetForegroundWindow() };
+                let live = s.live.is_some();
+                // Windows of the Start menu may take the focus from one another
+                // (pop-ups), and the focus is briefly "nobody" while it opens or closes.
+                let moved = if live {
+                    !fg.is_invalid() && fg != s.target && !s.surfaces.contains(&(fg.0 as isize))
+                } else {
+                    fg != s.target
+                };
+                // A closed menu stays alive but cloaked: its labels must go.
+                let menu_closed = live
+                    && !s
+                        .surfaces
+                        .iter()
+                        .any(|&h| taskbar::is_on_screen(HWND(h as *mut _)));
                 // Safety nets: the hook swallows keys, so never stay active if the user
                 // switched windows or walked away.
-                if fg != s.target
+                if moved
+                    || menu_closed
                     || s.last_input.elapsed() > IDLE_TIMEOUT
                     || s.started.elapsed() > Duration::from_secs(90)
                 {
@@ -1214,6 +1421,7 @@ impl Engine {
             }
             _ => {}
         }
+        self.maybe_refresh();
         self.scroll_housekeeping();
         self.stop_timer_if_idle();
         false
@@ -1289,20 +1497,20 @@ impl Engine {
             }
         };
         let area = uia::window_area(fg);
-        let indicator = if settings.show_indicator {
-            Indicator::new(point_of(&area)).ok()
-        } else {
-            None
-        };
+        let shell_target = taskbar::is_start_surface(fg);
         self.scroll_seq += 1;
         let now = Instant::now();
         let mut session = Box::new(ScrollSession {
             id: self.scroll_seq,
             scroller: Scroller::new(settings.clone()),
             pattern: (settings.delivery == ScrollDelivery::UiaPattern).then(PatternWorker::new),
+            timer: IndicatorTimer::new(&settings),
             settings,
             _hook: hook,
-            indicator,
+            indicator: None, // created on first use, see `render_indicator`
+            text: (String::new(), false),
+            indicator_failed: false,
+            shell_target,
             hwnd: fg.0 as isize,
             area,
             element: None,
@@ -1329,8 +1537,9 @@ impl Engine {
         if let Some(mut s) = self.scroll.take() {
             s.scroller.release_all();
             s.wheel_input.restore();
-            drop(s); // removes the hook, the indicator and the pattern worker
+            drop(s); // removes the hook, the indicator (at once, no fade) and the pattern worker
             self.set_scroll_timer(false);
+            self.arm_indicator_timer(); // no session: kills the indicator timer
             self.emit(Event::ScrollMode(false));
             self.stop_timer_if_idle();
         }
@@ -1453,6 +1662,8 @@ impl Engine {
         if let Some(s) = &mut self.scroll {
             if resolved.settings.scroll != s.settings {
                 s.scroller.reconfigure(resolved.settings.scroll.clone());
+                let now_ms = s.started.elapsed().as_millis() as u64;
+                s.timer.reconfigure(&resolved.settings.scroll, now_ms);
                 s.settings = resolved.settings.scroll;
             }
         }
@@ -1482,8 +1693,12 @@ impl Engine {
                 self.end_scroll();
                 return;
             }
-            ScrollAction::Speed(i) if down => s.scroller.set_speed(i as usize),
+            ScrollAction::Speed(i) if down => {
+                s.scroller.set_speed(i as usize);
+                s.timer.restart(now_ms); // pressing a speed key asks to see the state
+            }
             ScrollAction::NextArea if down => {
+                s.timer.restart(now_ms);
                 if s.areas.is_empty() {
                     s.want_areas = true;
                     self.scroll_probe(&mut s, ProbeKind::Areas);
@@ -1532,7 +1747,13 @@ impl Engine {
             return;
         }
         let point = point_of(&s.area);
-        match s.settings.delivery {
+        // The Start menu draws with CoreWindow / XAML, which does not act on a
+        // wheel message posted to its window: use real wheel input there.
+        let delivery = match (s.settings.delivery, s.shell_target) {
+            (ScrollDelivery::WheelMessage, true) => ScrollDelivery::WheelInput,
+            (d, _) => d,
+        };
+        match delivery {
             ScrollDelivery::WheelMessage => post_wheel(point, d.dx, d.dy),
             ScrollDelivery::WheelInput => s.wheel_input.send(point, d.dx, d.dy),
             ScrollDelivery::UiaPattern => match (&s.element, &s.pattern) {
@@ -1570,6 +1791,9 @@ impl Engine {
         self.update_indicator();
     }
 
+    /// Recomputes what the indicator says and lets the timer decide whether it
+    /// is shown. Called often (every key, every slow tick): only a *different*
+    /// text or state restarts the countdown, so plain scrolling never does.
     fn update_indicator(&mut self) {
         let Some(s) = &mut self.scroll else { return };
         let area_note = if s.areas.len() > 1 {
@@ -1587,9 +1811,73 @@ impl Engine {
                 false,
             )
         };
-        if let Some(i) = &mut s.indicator {
-            i.show(&text, dim);
+        let now_ms = s.started.elapsed().as_millis() as u64;
+        let changed = s.timer.touch(indicator_key(&text, dim), now_ms);
+        s.text = (text, dim);
+        self.render_indicator(changed);
+    }
+
+    /// Puts the indicator on screen in the state the timer asks for.
+    fn render_indicator(&mut self, redraw: bool) {
+        if let Some(s) = &mut self.scroll {
+            let now_ms = s.started.elapsed().as_millis() as u64;
+            match s.timer.state(now_ms) {
+                IndicatorState::Hidden => {
+                    if let Some(i) = &mut s.indicator {
+                        i.hide();
+                    }
+                }
+                IndicatorState::Visible => {
+                    if s.indicator.is_none() && !s.indicator_failed {
+                        match Indicator::new(point_of(&s.area)) {
+                            Ok(i) => s.indicator = Some(i),
+                            Err(e) => {
+                                log::warn!("scroll indicator failed: {e}");
+                                s.indicator_failed = true;
+                            }
+                        }
+                    }
+                    if let Some(i) = &mut s.indicator {
+                        if redraw || !i.is_opaque() {
+                            i.show(&s.text.0, s.text.1);
+                        }
+                    }
+                }
+                IndicatorState::Fading(alpha) => {
+                    if let Some(i) = &mut s.indicator {
+                        if i.is_shown() {
+                            i.set_opacity(alpha);
+                        }
+                    }
+                }
+            }
         }
+        self.arm_indicator_timer();
+    }
+
+    /// Arms (or cancels) the single OS timer behind the indicator: a one-shot
+    /// for the end of the display time, then one tick per frame while fading.
+    /// Nothing is polled and nothing sleeps.
+    fn arm_indicator_timer(&mut self) {
+        let next = self.scroll.as_ref().and_then(|s| {
+            s.timer
+                .next_check_ms(s.started.elapsed().as_millis() as u64)
+        });
+        if let Some(id) = self.indicator_timer.take() {
+            unsafe {
+                let _ = KillTimer(None, id);
+            }
+        }
+        if let Some(ms) = next {
+            let id = unsafe { SetTimer(None, 0, (ms as u32).max(1), None) };
+            if id != 0 {
+                self.indicator_timer = Some(id);
+            }
+        }
+    }
+
+    fn on_indicator_timer(&mut self) {
+        self.render_indicator(false);
     }
 }
 
@@ -1598,6 +1886,25 @@ fn trim_float(v: f32) -> String {
     s.trim_end_matches('0')
         .trim_end_matches('.')
         .replace('.', ",")
+}
+
+/// Keeps one element per spot (also near-identical rectangles), in scan order.
+fn dedupe_items(items: Vec<Scanned>) -> Vec<Scanned> {
+    let infos: Vec<Element> = items.iter().map(|s| s.info.clone()).collect();
+    let keep = dedupe_near(&infos);
+    let mut slots: Vec<Option<Scanned>> = items.into_iter().map(Some).collect();
+    keep.into_iter().filter_map(|i| slots[i].take()).collect()
+}
+
+fn fingerprint_of(items: &[Scanned]) -> u64 {
+    let infos: Vec<Element> = items.iter().map(|s| s.info.clone()).collect();
+    fingerprint(&infos)
+}
+
+fn labels_of(items: &[Scanned], hints: &HintSet) -> Vec<(Rect, String)> {
+    (0..items.len())
+        .map(|i| (items[i].info.rect, hints.label(i).to_string()))
+        .collect()
 }
 
 /// Runs on a worker thread: reads the site (browsers) and scans every source.
@@ -1621,6 +1928,10 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
             };
             items =
                 uia::scan(automation, target, Source::Window, cap).map_err(|e| e.to_string())?;
+            // The Start menu is several windows (list, pop-ups): label them together.
+            if taskbar::is_start_surface(target) {
+                scan_start_surfaces(automation, target, cap, &mut items);
+            }
             if req.include_taskbar {
                 let room = max - items.len();
                 scan_taskbars(automation, target, room, &mut items);
@@ -1631,14 +1942,25 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
             if bars.is_empty() {
                 return Err("a barra de tarefas não foi encontrada".into());
             }
-            revealed_from = taskbar::reveal_if_hidden(bars[0]).map(|h| h.0 as isize);
+            // With the Start menu open the taskbar is already on screen, and the
+            // Win+T used to reveal it would only disturb the menu.
+            let start_open = !taskbar::start_surfaces().is_empty();
+            if req.reveal && !start_open {
+                revealed_from = taskbar::reveal_if_hidden(bars[0]).map(|h| h.0 as isize);
+            }
             // Flyouts (hidden icons, Start…) first: they cover the taskbar's neighbourhood.
+            // The Start menu is looked up by its windows, not by the focus: right
+            // after the click on its button the focus is often still on the taskbar.
             let fg = unsafe { GetForegroundWindow() };
+            let before = items.len();
+            scan_start_surfaces(automation, HWND::default(), max / 2, &mut items);
             if !fg.is_invalid()
                 && taskbar::is_shell_window(fg)
                 && !taskbar::is_taskbar_class(&process::class_name(fg))
+                && !taskbar::is_start_surface(fg)
             {
-                if let Ok(v) = uia::scan(automation, fg, Source::Window, max / 2) {
+                let room = (max / 2).saturating_sub(items.len() - before);
+                if let Ok(v) = uia::scan(automation, fg, Source::Window, room) {
                     items.extend(v);
                 }
             }
@@ -1646,10 +1968,37 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
         }
     }
     Ok(ScanOutput {
+        request: *req,
         items,
         site,
         revealed_from: revealed_from.filter(|_| req.kind == ScanKind::Taskbar),
     })
+}
+
+/// Appends the elements of every Start-menu / search window on screen (except
+/// `skip`), at most `room` in total.
+fn scan_start_surfaces(
+    automation: &IUIAutomation,
+    skip: HWND,
+    room: usize,
+    out: &mut Vec<Scanned>,
+) {
+    let mut left = room;
+    for w in taskbar::start_surfaces() {
+        if left == 0 {
+            break;
+        }
+        if w == skip {
+            continue;
+        }
+        match uia::scan(automation, w, Source::Window, left) {
+            Ok(v) => {
+                left = left.saturating_sub(v.len());
+                out.extend(v);
+            }
+            Err(e) => log::debug!("start menu scan failed: {e}"),
+        }
+    }
 }
 
 /// Appends the elements of every taskbar and taskbar flyout (except `skip`).

@@ -194,7 +194,11 @@ pub fn alphabet_form(ui: &mut Ui, form: &mut Form) {
             hint(ui, &format!("Primeiras etiquetas: {sample}"));
         }
         Err(e) => {
-            ui.label(RichText::new(text::alphabet_error(&e)).small().color(ERR));
+            ui.label(
+                RichText::new(text::alphabet_error(&e))
+                    .small()
+                    .color(err(ui)),
+            );
         }
     }
     hint(
@@ -236,7 +240,7 @@ pub fn shortcuts_form(ui: &mut Ui, sx: &mut Sx, form: &mut Form, show_global_key
             .iter()
             .any(|h| h.may_conflict_with_altgr())
         {
-            ui.label(RichText::new(text::ALTGR_WARNING).small().color(WARN));
+            ui.label(RichText::new(text::ALTGR_WARNING).small().color(warn(ui)));
         }
     }
     section(ui, "Teclas do modo de rolagem");
@@ -369,12 +373,61 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
         |v| yes_no(*v),
         |ui, v| bool_switch(ui, v, "Ativada"),
     );
+    // The effective values decide what is enabled (a profile inherits the rest).
+    let eff_scroll = form.effective().scroll;
+    let show_ind = eff_scroll.show_indicator;
+    let auto_hide = eff_scroll.auto_hide_indicator;
     row(
         ui,
         "Indicador de velocidade",
         t!(form, scroll.show_indicator),
         |v| yes_no(*v),
         |ui, v| bool_switch(ui, v, "Mostrar"),
+    );
+    row(
+        ui,
+        "Ocultação automática",
+        t!(form, scroll.auto_hide_indicator),
+        |v| yes_no(*v),
+        |ui, v| {
+            ui.add_enabled_ui(show_ind, |ui| {
+                ui.vertical(|ui| {
+                    ui.checkbox(v, "Ocultar automaticamente o indicador de rolagem");
+                    ui.label(
+                        egui::RichText::new(
+                            "Oculta o indicador após alguns segundos, mantendo o modo de rolagem ativo.",
+                        )
+                        .small()
+                        .weak(),
+                    );
+                });
+            });
+        },
+    );
+    row(
+        ui,
+        "Tempo de exibição",
+        t!(form, scroll.indicator_duration_ms),
+        |v| format!("{} s", *v / 1000),
+        |ui, v| {
+            ui.add_enabled_ui(show_ind && auto_hide, |ui| {
+                let mut secs = (*v / 1000).clamp(
+                    caxi_core::scroll::MIN_INDICATOR_DURATION_MS / 1000,
+                    caxi_core::scroll::MAX_INDICATOR_DURATION_MS / 1000,
+                );
+                let r = ui.add(
+                    egui::DragValue::new(&mut secs)
+                        .range(
+                            caxi_core::scroll::MIN_INDICATOR_DURATION_MS / 1000
+                                ..=caxi_core::scroll::MAX_INDICATOR_DURATION_MS / 1000,
+                        )
+                        .suffix(" segundos"),
+                );
+                if r.changed() {
+                    *v = secs * 1000;
+                }
+            });
+        },
     );
     row(
         ui,
