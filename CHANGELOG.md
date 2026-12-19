@@ -1,5 +1,51 @@
 # Changelog
 
+## [2.0.1] - Start menu, temporary scroll indicator, dark theme
+
+### Added
+- **Start menu support (Windows 10 and 11):** the labels now work with the Start
+  menu already open, and keep working after it is opened from a taskbar label.
+  All windows of the Start / Search hosts on screen are scanned together (list,
+  tiles, folders, power menu, user, settings, documents, pictures, search box and
+  results). The labels follow the menu: they are rebuilt when its content changes
+  (folder expanded, power menu opened, results arriving) and removed when it
+  closes. Nearly identical rectangles are merged, and partly visible elements
+  are labelled where they can be seen. Activating a Start item that keeps the
+  menu open (expand a folder, open the power menu) continues labelling without a
+  shortcut. Scroll mode works in the Start menu.
+- **Temporary scroll indicator:** it disappears 3 s after it last changed
+  (speed, mode, area, pause) with a ~200 ms fade-out, while scroll mode stays
+  active. Changing something shows it again and restarts the countdown; ordinary
+  scrolling does not. Turning scroll mode off removes it at once. Driven by a
+  single non-blocking OS timer.
+- New scroll options (global and per profile): **Ocultar automaticamente o
+  indicador de rolagem** (default on) and **Tempo de exibição** (1-10 s,
+  default 3 s). Both are disabled when the indicator itself is off; with
+  auto-hide off the indicator stays for the whole mode as before.
+- **Interface theme:** *Seguir o sistema* (default), *Claro* and *Escuro*, on the
+  Appearance page. Applied immediately, saved, and independent of the hint
+  label colours and transparency. The title bar follows where Windows allows.
+
+### Changed
+- Taskbar follow-up looks for the opened flyout several times (350 ms up to
+  about 3.7 s in total) instead of once, because Start can be slow to appear and
+  to expose its content.
+- The overlay is re-asserted above other top-most shell windows without
+  activating anything, and an auto-hidden taskbar is no longer revealed while the
+  Start menu is open.
+
+### Fixed
+- A follow-up with the focus still on the taskbar no longer gives up before the
+  Start menu is on screen; cloaked (closed) Start windows are never mistaken for
+  an open menu.
+- Out-of-range indicator durations in old or hand-edited files are clamped
+  instead of rejected; an unknown theme value falls back to *Seguir o sistema*
+  without discarding the rest of the configuration.
+
+### Compatibility
+- Configuration files from earlier versions load unchanged; new fields take
+  their defaults. Profiles inherit the new scroll options per option.
+
 ## [0.2.0] - Caxi
 
 First release under the new name (formerly **Clickless**).
