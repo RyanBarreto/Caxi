@@ -7,7 +7,7 @@ report results (and `%APPDATA%\Caxi\caxi.log`) in an issue.
 Get the executable from the CI artifact `caxi-windows-x64`, or
 `cargo run --release -p caxi`.
 
-Sections I-O cover what was added in 0.2.0 (Caxi): migration, appearance,
+Sections I-O cover what was added in 0.2.0 (Caxi); section P covers 2.0.1: migration, appearance,
 profiles, taskbar, scroll mode.
 
 ## A. Basics
@@ -67,7 +67,7 @@ profiles, taskbar, scroll mode.
 
 ## J. Icon
 - [ ] `caxi.exe` shows the pineapple/knife icon in Explorer (all view sizes), the window title bar, the taskbar, Alt+Tab and the tray; tray icon turns grey when disabled; background is transparent (no white square).
-- [ ] Properties > Details shows product name **Caxi** and version 0.2.0.
+- [ ] Properties > Details shows product name **Caxi** and version 2.0.1.
 
 ## K. Appearance
 - [ ] Background 0 %, text 100 %: the content behind a label is visible through it and the letters stay readable (use **Testar na tela** over a busy window).
@@ -108,3 +108,27 @@ profiles, taskbar, scroll mode.
 - [ ] Idle CPU ~0 % and RAM stays modest (check Task Manager after an hour in the tray).
 - [ ] Scanning a big page (a long web page) never freezes the settings window or the shortcuts.
 - [ ] Tray **Sair** and Alt+F4 on the process leave no ghost tray icon, no stuck keyboard hook (type normally afterwards) and no registered hotkeys.
+
+## P. Caxi 2.0.1 (manual checks; not verifiable off Windows)
+
+Start menu (Windows 10 **and** 11, 100 % and >100 % scaling, 2 monitors):
+- [ ] Open Start with the Windows key, press the hint shortcut: labels appear on
+  apps, pinned/recent items, folders, tiles, user, documents, pictures, settings
+  and power; Start stays open and keeps the focus; no duplicate labels.
+- [ ] Type a label that expands a folder / "Expandir" / opens the power menu:
+  labels re-appear for the new content without pressing the shortcut.
+- [ ] Open Start from the taskbar hint (also on a cold start): labels appear
+  within ~4 s. Close Start (Esc): labels disappear.
+- [ ] Scroll mode (`Ctrl+Alt+S`) with Start open: `J`/`K` scroll the app list;
+  `N` switches to the tile area.
+- [ ] Taskbar auto-hide on: Start still opens normally and is not disturbed.
+
+Scroll indicator: appears for 3 s, fades in ~0.2 s, scrolling continues; a speed
+key shows it again; Esc removes it at once; options in Rolagem (1-10 s, disabled
+states); per-profile override works.
+
+Theme: Aparência > Tema da interface switches instantly (system / light / dark),
+survives a restart, follows a Windows light/dark change when on "Seguir o
+sistema"; every page, dialog, tooltip and the title bar are legible; label colours
+and transparency are unchanged.
+
