@@ -1,0 +1,134 @@
+# Windows test checklist
+
+Everything below needs a real Windows 10 22H2 or Windows 11 machine. Until
+each item is ticked, that behaviour should be considered **unverified**. Please
+report results (and `%APPDATA%\Caxi\caxi.log`) in an issue.
+
+Get the executable from the CI artifact `caxi-windows-x64`, or
+`cargo run --release -p caxi`.
+
+Sections I-O cover what was added in 0.2.0 (Caxi); section P covers 2.0.1: migration, appearance,
+profiles, taskbar, scroll mode.
+
+## A. Basics
+- [ ] Double-click `caxi.exe`: the window opens, a tray icon appears, status says **Ativo**.
+- [ ] `%APPDATA%\Caxi\config.toml` and `caxi.log` exist.
+- [ ] Launching a second copy raises the first window and exits (no second tray icon).
+
+## B. Hints (try Notepad, Settings, File Explorer, a browser, Calculator)
+- [ ] Focus another app, press **Ctrl+Alt+F**: labels appear over buttons/links/fields.
+- [ ] Typing a full label activates that element; the window shows "Última ação" with the method used.
+- [ ] Labels typed so far dim; non-matching labels disappear; **Backspace** restores them.
+- [ ] **Esc** cancels; pressing the shortcut again cancels; **Tab/Enter/arrows** cancel and still reach the app.
+- [ ] Typed letters never appear in the target app while hints are shown.
+- [ ] Open a menu in the app first (e.g. File), then press the shortcut: the menu stays open (focus not stolen).
+- [ ] Alt+Tab to another window while hints are shown: hints disappear by themselves.
+- [ ] Holding the shortcut's last key a bit long does not select a hint by accident.
+- [ ] A window with no accessible elements shows "Nenhum elemento clicável…" and does not hang.
+
+## C. Displays
+- [ ] 125 % / 150 % scaling: labels sit on the right elements.
+- [ ] Two monitors with different scaling: labels correct on both, font size follows each monitor.
+- [ ] Secondary monitor to the left of / above the primary one (negative coordinates).
+
+## D. Settings
+- [ ] **Alterar…**, press **Ctrl+Shift+Space**: it becomes the shortcut and works immediately; pressing the old one does nothing.
+- [ ] Capture then press **Esc**: nothing changes and the old shortcut works again.
+- [ ] A combination used by another program (e.g. one registered by an AutoHotkey script) shows the "já está sendo usado" message and the old shortcut keeps working.
+- [ ] Manual entry: `Win+Shift+K` works; `Ctrl+Banana`, `F`, `Shift+A`, `Alt+F4` are rejected with a clear message.
+- [ ] Alphabet: `jkl` (too short), `asdfa` (duplicate), `ação` (invalid) are rejected; `jklfdsa` is accepted and labels change on the next activation.
+- [ ] **Desativar** frees the shortcut (the other app receives it again); **Ativar** takes it back.
+- [ ] Close and reopen the program: shortcut, alphabet, enabled state and the autostart checkbox are as left.
+
+## E. Background and tray
+- [ ] Closing the window (X) keeps the program running; the shortcut still works.
+- [ ] Tray icon turns grey when disabled; its tooltip shows the state and shortcut.
+- [ ] Tray left-click and **Abrir configurações** reopen the window.  *(Highest risk: depends on the window being woken while hidden.)*
+- [ ] Tray **Ativado** toggles and the window reflects it when reopened.
+- [ ] Tray **Sair** closes everything and the icon disappears (no ghost icon).
+
+## F. Autostart
+- [ ] Tick "Iniciar com o Windows": `HKCU\Software\Microsoft\Windows\CurrentVersion\Run` gets value `Caxi`.
+- [ ] Sign out and in: Caxi starts hidden in the tray (no window) and the shortcut works.  *(Also high risk: starting hidden.)*
+- [ ] Untick it: the registry value is removed.
+
+## G. Activation fallbacks
+- [ ] Find an element that is not activatable: the window explains why.
+- [ ] Enable *Avançado → clique do mouse*: the same element now gets a real click, and the pointer returns to where it was.
+- [ ] An elevated (administrator) window: Caxi cannot act on it (expected, documented).
+
+## H. Robustness
+- [ ] With a hung application in front, press the shortcut: other apps' typing is never blocked; the scan gives up after ~10 s.
+- [ ] Delete `config.toml` while closed: a default one is recreated. Corrupt it: the program starts, keeps a `.bad` copy and shows a notice.
+
+## I. Migration from Clickless
+- [ ] With an old `%APPDATA%\Clickless\config.toml` (custom hotkey/alphabet) and no `%APPDATA%\Caxi`: first launch imports them and shows a notice; the old file is untouched.
+- [ ] If autostart was on under Clickless: after launch only the `Caxi` Run value exists (the `Clickless` one is gone) and sign-in starts a single instance.
+
+## J. Icon
+- [ ] `caxi.exe` shows the pineapple/knife icon in Explorer (all view sizes), the window title bar, the taskbar, Alt+Tab and the tray; tray icon turns grey when disabled; background is transparent (no white square).
+- [ ] Properties > Details shows product name **Caxi** and version 2.0.1.
+
+## K. Appearance
+- [ ] Background 0 %, text 100 %: the content behind a label is visible through it and the letters stay readable (use **Testar na tela** over a busy window).
+- [ ] Background 100 %, text 30 %: faint letters; border colour/opacity/off, font size/weight, padding and radius change the real labels.
+- [ ] HEX field accepts `#FA0`, `FFAA00`; invalid text turns red and is not applied; picker and HEX stay in sync.
+- [ ] Live preview matches the real labels' colours/opacities; **Restaurar aparência padrão** restores the amber/black look.
+- [ ] Apply bar: nothing reaches the labels until **Aplicar**; **Descartar** reverts.
+
+## L. Profiles
+- [ ] Create an app profile for `notepad.exe` that changes the background colour: only Notepad is affected. Disable the profile: it stops applying.
+- [ ] Create a site profile for `youtube.com` (Chrome/Edge/Firefox): labels change on youtube.com and subdomains, not on other sites; switching tabs re-evaluates at the next activation. The window title is irrelevant (try a page whose title does not mention the site).
+- [ ] Priority: app profile sets alphabet A, site profile sets colour B: on the site both apply; elsewhere in the browser only A.
+- [ ] A profile with "Caxi neste contexto: desativado": the shortcut is released there (the app receives it) and works again elsewhere; a site-level "disabled" shows the notice when the shortcut is pressed.
+- [ ] Per-app shortcut override works when switching apps (Alt+Tab) and conflicts are reported.
+- [ ] Duplicate, delete (with confirmation), export one / all, import (names de-duplicated), restart: everything persists.
+- [ ] *Criar perfil para...* buttons appear for the program/site last used.
+
+## M. Taskbar
+- [ ] **Ctrl+Alt+T** with any app in front: labels on Start, search, pinned and open apps, tray icons, clock, quick settings, notifications, task view. Test Windows 10 and 11.
+- [ ] Activating the hidden-icons chevron labels the flyout automatically; Start labels the Start menu.
+- [ ] Two monitors with the taskbar on both: both are labelled; with different DPI scales the labels are on the right elements.
+- [ ] Auto-hide taskbar: it slides in, gets labelled; Esc brings the previous window's focus back.
+- [ ] Taskbar on the left/right/top edge.
+- [ ] **Ctrl+Alt+F** also labels the taskbar when "Incluir a barra de tarefas" is on, and not when it is off.
+- [ ] Shift + label on a tray icon opens its context menu.
+
+## N. Scroll mode
+- [ ] **Ctrl+Alt+S**: indicator appears. In Chrome/Edge/Firefox (YouTube feed, Reddit, a news site, a PDF), File Explorer, Notepad, Word/Excel: `J`/`K` scroll continuously while held and stop the moment the key is released; `H`/`L` scroll horizontally where possible.
+- [ ] `1`-`4` change speed (0.5x/1x/2x/4x) while scrolling without leaving the mode; the indicator follows; edited speeds in Rolagem take effect after Aplicar.
+- [ ] Smooth on/off, acceleration on/off, max speed and sensitivity are noticeable.
+- [ ] Page with several scrollable areas (YouTube with the side panel, a chat app): `N` cycles areas and the indicator shows `área n/m`.
+- [ ] Click into a text field (address bar, search box): the indicator shows *em pausa* and `j`/`k` are typed normally; leaving the field resumes.
+- [ ] Ctrl+J, Alt+Tab, Shift+J are never intercepted. `Esc` and the toggle shortcut leave the mode; switching windows leaves it (configurable).
+- [ ] With the mode off, typing is unaffected everywhere.
+- [ ] Try the three delivery methods in an app that ignores the default.
+
+## O. Performance and exit
+- [ ] Idle CPU ~0 % and RAM stays modest (check Task Manager after an hour in the tray).
+- [ ] Scanning a big page (a long web page) never freezes the settings window or the shortcuts.
+- [ ] Tray **Sair** and Alt+F4 on the process leave no ghost tray icon, no stuck keyboard hook (type normally afterwards) and no registered hotkeys.
+
+## P. Caxi 2.0.1 (manual checks; not verifiable off Windows)
+
+Start menu (Windows 10 **and** 11, 100 % and >100 % scaling, 2 monitors):
+- [ ] Open Start with the Windows key, press the hint shortcut: labels appear on
+  apps, pinned/recent items, folders, tiles, user, documents, pictures, settings
+  and power; Start stays open and keeps the focus; no duplicate labels.
+- [ ] Type a label that expands a folder / "Expandir" / opens the power menu:
+  labels re-appear for the new content without pressing the shortcut.
+- [ ] Open Start from the taskbar hint (also on a cold start): labels appear
+  within ~4 s. Close Start (Esc): labels disappear.
+- [ ] Scroll mode (`Ctrl+Alt+S`) with Start open: `J`/`K` scroll the app list;
+  `N` switches to the tile area.
+- [ ] Taskbar auto-hide on: Start still opens normally and is not disturbed.
+
+Scroll indicator: appears for 3 s, fades in ~0.2 s, scrolling continues; a speed
+key shows it again; Esc removes it at once; options in Rolagem (1-10 s, disabled
+states); per-profile override works.
+
+Theme: Aparência > Tema da interface switches instantly (system / light / dark),
+survives a restart, follows a Windows light/dark change when on "Seguir o
+sistema"; every page, dialog, tooltip and the title bar are legible; label colours
+and transparency are unchanged.
+
