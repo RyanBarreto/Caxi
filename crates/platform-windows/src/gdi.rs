@@ -328,6 +328,27 @@ impl Layered {
         }
     }
 
+    pub fn hwnd(&self) -> HWND {
+        self.hwnd
+    }
+
+    /// Puts the window back at the top of the top-most windows without
+    /// activating it (the menu underneath keeps the focus). Cheap enough to
+    /// repeat while a menu that keeps re-asserting itself is being labelled.
+    pub fn raise(&self) {
+        unsafe {
+            let _ = SetWindowPos(
+                self.hwnd,
+                HWND_TOPMOST,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            );
+        }
+    }
+
     /// Hides the window without destroying it (it can be presented again).
     pub fn hide(&self) {
         unsafe {

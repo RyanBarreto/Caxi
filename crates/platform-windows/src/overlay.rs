@@ -136,6 +136,15 @@ impl Overlay {
         Ok(o)
     }
 
+    pub fn hwnd(&self) -> windows::Win32::Foundation::HWND {
+        self.win.hwnd()
+    }
+
+    /// Keeps the labels above the menu they belong to (see [`Layered::raise`]).
+    pub fn raise(&self) {
+        self.win.raise();
+    }
+
     /// Updates which labels are shown and how much of each was typed.
     pub fn set_progress(&mut self, typed: &str, visible_indices: &[usize]) {
         self.typed = typed.chars().count();

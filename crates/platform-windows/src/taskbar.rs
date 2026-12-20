@@ -16,9 +16,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::Shell::{SHAppBarMessage, ABM_GETSTATE, ABS_AUTOHIDE, APPBARDATA};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, FindWindowExW, GetForegroundWindow, GetWindowRect, IsWindowVisible,
-    SetForegroundWindow,
+    EnumWindows, FindWindowExW, GetAncestor, GetForegroundWindow, GetWindowRect, IsWindowVisible,
+    SetForegroundWindow, GA_ROOT,
 };
+
+use caxi_core::shell::{ForegroundInfo, SurfaceCandidate};
+use caxi_core::Rect;
 
 use crate::process::{class_name, exe_name};
 
@@ -35,6 +38,7 @@ pub const SHELL_EXES: &[&str] = &[
     "startmenuexperiencehost.exe",
     "searchhost.exe",
     "searchapp.exe",
+    "searchui.exe",
     "shellexperiencehost.exe",
     "shellhost.exe",
     "lockapp.exe",
@@ -72,33 +76,188 @@ pub fn is_on_screen(hwnd: HWND) -> bool {
     }
 }
 
-/// Every window of the Start menu / Search host processes that is on screen
-/// right now: the main surface (`Windows.UI.Core.CoreWindow` on Windows 10, the
-/// XAML host on 11) plus the pop-ups it opens (power menu, context menus,
-/// flyouts), which are separate top-level windows of the same process.
-/// Empty when the menu is closed.
-pub fn start_surfaces() -> Vec<HWND> {
+/// One pass over the top-level windows, top of the z-order first: the
+/// candidate Start / Search windows that are on screen and the focus window.
+pub struct Snapshot {
+    pub candidates: Vec<SurfaceCandidate>,
+    pub foreground: ForegroundInfo,
+}
+
+impl Snapshot {
+    /// The windows that make up the open Start menu / Search (see
+    /// [`caxi_core::shell::choose_surfaces`]); empty when it is closed.
+    pub fn surfaces(&self) -> Vec<HWND> {
+        caxi_core::shell::choose_surfaces(&self.candidates, &self.foreground)
+            .into_iter()
+            .map(|h| HWND(h as *mut _))
+            .collect()
+    }
+}
+
+pub fn rect_of(hwnd: HWND) -> Rect {
+    let mut r = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut r);
+    }
+    Rect::new(r.left, r.top, r.right, r.bottom)
+}
+
+/// Takes a [`Snapshot`]. `exe_name` opens the process, so it is only asked for
+/// windows that are on screen (cheap checks first).
+pub fn snapshot() -> Snapshot {
     struct Ctx {
-        out: Vec<HWND>,
+        candidates: Vec<SurfaceCandidate>,
+        fg_root: HWND,
+        fg_z: Option<usize>,
+        index: usize,
     }
     unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
         let ctx = &mut *(lp.0 as *mut Ctx);
-        // Cheap checks first: `exe_name` opens the process.
-        if is_on_screen(hwnd) && caxi_core::shell::is_start_host_exe(&exe_name(hwnd)) {
-            ctx.out.push(hwnd);
+        let z = ctx.index;
+        ctx.index += 1;
+        if hwnd == ctx.fg_root {
+            ctx.fg_z = Some(z);
+        }
+        if is_on_screen(hwnd) {
+            let exe = exe_name(hwnd);
+            if caxi_core::shell::surface_kind(&exe).is_some() {
+                ctx.candidates.push(SurfaceCandidate {
+                    id: hwnd.0 as isize,
+                    exe,
+                    class: class_name(hwnd),
+                    rect: rect_of(hwnd),
+                    z,
+                });
+            }
         }
         TRUE
     }
-    let mut ctx = Ctx { out: Vec::new() };
+    let fg = unsafe { GetForegroundWindow() };
+    let fg_root = if fg.is_invalid() {
+        fg
+    } else {
+        let root = unsafe { GetAncestor(fg, GA_ROOT) };
+        if root.is_invalid() {
+            fg
+        } else {
+            root
+        }
+    };
+    let mut ctx = Ctx {
+        candidates: Vec::new(),
+        fg_root,
+        fg_z: None,
+        index: 0,
+    };
     unsafe {
         let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
     }
-    ctx.out
+    let foreground = if fg_root.is_invalid() {
+        ForegroundInfo::default()
+    } else {
+        ForegroundInfo {
+            id: Some(fg_root.0 as isize),
+            exe: exe_name(fg_root),
+            class: class_name(fg_root),
+            z: ctx.fg_z,
+        }
+    };
+    Snapshot {
+        candidates: ctx.candidates,
+        foreground,
+    }
+}
+
+/// The windows of the open Start menu / Search, focused one first. Beyond the
+/// main surface (`Windows.UI.Core.CoreWindow` on Windows 10, the XAML host on
+/// 11) these are the pop-ups it opens (power menu, context menus, flyouts),
+/// which are separate top-level windows of the same process.
+/// Empty when the menu is closed.
+pub fn start_surfaces() -> Vec<HWND> {
+    snapshot().surfaces()
 }
 
 /// True if `hwnd` belongs to the Start menu / Search host process.
 pub fn is_start_surface(hwnd: HWND) -> bool {
     !hwnd.is_invalid() && caxi_core::shell::is_start_host_exe(&exe_name(hwnd))
+}
+
+/// `GetWindowBand` is exported by user32 but undocumented: it says in which
+/// z-order band a window lives. Windows of a higher band are drawn above every
+/// window of a lower one, whatever their top-most flags. Diagnostics only.
+pub fn window_band(hwnd: HWND) -> Option<u32> {
+    use windows::core::{s, w};
+    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
+    unsafe {
+        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
+        let f = GetProcAddress(user32, s!("GetWindowBand"))?;
+        let f: unsafe extern "system" fn(HWND, *mut u32) -> BOOL = std::mem::transmute(f);
+        let mut band = 0u32;
+        f(hwnd, &mut band).as_bool().then_some(band)
+    }
+}
+
+/// One line about a window for the diagnostic log: no title, no text.
+pub fn describe(hwnd: HWND) -> String {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetWindow, GetWindowLongPtrW, GWL_EXSTYLE, GW_OWNER, WS_EX_TOPMOST,
+    };
+    let r = rect_of(hwnd);
+    let (owner, topmost) = unsafe {
+        (
+            GetWindow(hwnd, GW_OWNER).map(|h| h.0 as isize).unwrap_or(0),
+            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0,
+        )
+    };
+    format!(
+        "hwnd=0x{:X} exe={} class={} rect=({},{},{},{}) {}x{} visible={} cloaked={} topmost={topmost} band={:?} owner=0x{owner:X}",
+        hwnd.0 as isize,
+        exe_name(hwnd),
+        class_name(hwnd),
+        r.left,
+        r.top,
+        r.right,
+        r.bottom,
+        r.width(),
+        r.height(),
+        unsafe { IsWindowVisible(hwnd).as_bool() },
+        is_cloaked(hwnd),
+        window_band(hwnd),
+    )
+}
+
+/// Diagnostic: where the overlay sits in the z-order relative to the menu.
+/// `menu_above_overlay=true` means the menu is drawn over the labels, which
+/// would hide every label that lies on the menu.
+pub fn z_report(overlay: HWND, surfaces: &[HWND]) -> String {
+    struct Ctx {
+        order: Vec<isize>,
+    }
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        (*(lp.0 as *mut Ctx)).order.push(hwnd.0 as isize);
+        TRUE
+    }
+    let mut ctx = Ctx { order: Vec::new() };
+    unsafe {
+        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
+    }
+    let pos = |h: HWND| ctx.order.iter().position(|&x| x == h.0 as isize);
+    let o = pos(overlay);
+    let mut parts = Vec::new();
+    for s in surfaces {
+        let sz = pos(*s);
+        let above = matches!((o, sz), (Some(o), Some(sz)) if sz < o);
+        parts.push(format!(
+            "surface 0x{:X} z={sz:?} menu_above_overlay={above} band={:?}",
+            s.0 as isize,
+            window_band(*s)
+        ));
+    }
+    format!(
+        "z-order: overlay z={o:?} band={:?}; {}",
+        window_band(overlay),
+        parts.join("; ")
+    )
 }
 
 fn visible_windows_with_class(classes: &[&str]) -> Vec<HWND> {

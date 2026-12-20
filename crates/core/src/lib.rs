@@ -7,6 +7,7 @@
 pub mod appearance;
 pub mod color;
 pub mod config;
+pub mod diag;
 pub mod element;
 pub mod hints;
 pub mod hotkey;

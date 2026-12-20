@@ -31,6 +31,10 @@ pub struct Config {
     /// After activating a taskbar item that opens a flyout (Start, hidden
     /// icons, quick settings…), label the flyout automatically.
     pub taskbar_follow_up: bool,
+    /// Diagnostic mode: write `caxi-diagnostico.log` (no names, titles or typed
+    /// text). Off by default; also switched on by `--diagnostico`, the
+    /// `CAXI_DIAG=1` environment variable or a `caxi-diagnostico.on` file.
+    pub diagnostics: bool,
     /// Colour scheme of the settings window (not of the hint labels).
     pub theme: ThemeMode,
     /// The global profile: every option, used wherever no profile overrides it.
@@ -47,6 +51,7 @@ impl Default for Config {
             synthetic_click_fallback: false,
             include_taskbar: true,
             taskbar_follow_up: true,
+            diagnostics: false,
             theme: ThemeMode::default(),
             global: Settings::default(),
             profiles: Vec::new(),

@@ -7,9 +7,14 @@
 
 use std::fmt;
 
+use std::time::Instant;
+
+use caxi_core::diag::{Discard, ScanStats};
+use caxi_core::shell::Settle;
 use caxi_core::{Element, Rect, Role};
 use windows::core::VARIANT;
 use windows::core::{Interface, Result};
+use windows::Win32::Foundation::{BOOL, LPARAM, TRUE};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::UI::Accessibility::*;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
@@ -18,8 +23,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     MOUSEEVENTF_VIRTUALDESK, MOUSEINPUT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetSystemMetrics, GetWindowRect, SetCursorPos, SM_CXVIRTUALSCREEN,
-    SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
+    EnumChildWindows, GetCursorPos, GetSystemMetrics, GetWindowRect, IsWindowVisible, SetCursorPos,
+    SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN,
 };
 
 /// Upper bound on hints per scan (all sources together); keeps labels short and painting fast.
@@ -50,6 +55,20 @@ impl Capabilities {
 pub enum Source {
     Window,
     Taskbar,
+    /// Start menu, Search and other shell flyouts (their XAML elements often
+    /// expose few accessibility patterns, so activation is more forgiving).
+    Shell,
+}
+
+/// Where in the accessibility tree a scanned element came from (diagnostics).
+#[derive(Debug, Clone, Default)]
+pub struct Origin {
+    /// Window the scan started from.
+    pub hwnd: isize,
+    /// Which discovery strategy found it (see [`scan_surface`]).
+    pub strategy: &'static str,
+    pub control_type: i32,
+    pub class: String,
 }
 
 /// An element found by a scan: the live UIA object plus plain data about it.
@@ -58,6 +77,7 @@ pub struct Scanned {
     pub info: Element,
     pub caps: Capabilities,
     pub source: Source,
+    pub origin: Origin,
 }
 
 /// How an element was activated. The first three are accessibility patterns
@@ -93,6 +113,22 @@ pub fn create_automation() -> Result<IUIAutomation> {
     unsafe { CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) }
 }
 
+/// How a tree search looks at the accessibility tree.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum View {
+    /// What a screen reader announces (the normal choice).
+    Control,
+    /// Every node, including ones the control view hides.
+    Raw,
+}
+
+/// Result of one pass over one root.
+pub struct Report {
+    pub items: Vec<Scanned>,
+    pub stats: ScanStats,
+    pub millis: u128,
+}
+
 /// Scans `hwnd` and returns visible, enabled, interactive elements.
 ///
 /// Properties are fetched with a UIA cache request: one cross-process call
@@ -104,9 +140,76 @@ pub fn scan(
     max: usize,
 ) -> Result<Vec<Scanned>> {
     unsafe {
-        let mut window = RECT::default();
-        let _ = GetWindowRect(hwnd, &mut window);
+        let root = automation.ElementFromHandle(hwnd)?;
+        let bounds = window_rect(hwnd);
+        let r = scan_root(
+            automation,
+            &root,
+            hwnd,
+            bounds,
+            source,
+            max,
+            View::Control,
+            "control_view",
+        )?;
+        crate::diag!(
+            "scan hwnd=0x{:X} strategy=control_view source={source:?} {} ms={}",
+            hwnd.0 as isize,
+            r.stats,
+            r.millis
+        );
+        Ok(r.items)
+    }
+}
 
+fn window_rect(hwnd: HWND) -> Rect {
+    let mut w = RECT::default();
+    unsafe {
+        let _ = GetWindowRect(hwnd, &mut w);
+    }
+    Rect::new(w.left, w.top, w.right, w.bottom)
+}
+
+/// The monitor that holds most of `r`.
+fn monitor_rect(r: &Rect) -> Rect {
+    use windows::Win32::Graphics::Gdi::{
+        GetMonitorInfoW, MonitorFromRect, MONITORINFO, MONITOR_DEFAULTTONEAREST,
+    };
+    unsafe {
+        let rc = RECT {
+            left: r.left,
+            top: r.top,
+            right: r.right,
+            bottom: r.bottom,
+        };
+        let mon = MonitorFromRect(&rc, MONITOR_DEFAULTTONEAREST);
+        let mut mi = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..Default::default()
+        };
+        if GetMonitorInfoW(mon, &mut mi).as_bool() {
+            let m = mi.rcMonitor;
+            Rect::new(m.left, m.top, m.right, m.bottom)
+        } else {
+            *r
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_root(
+    automation: &IUIAutomation,
+    root: &IUIAutomationElement,
+    hwnd: HWND,
+    bounds: Rect,
+    source: Source,
+    max: usize,
+    view: View,
+    strategy: &'static str,
+) -> Result<Report> {
+    let started = Instant::now();
+    let shell = source == Source::Shell;
+    unsafe {
         let cache = automation.CreateCacheRequest()?;
         for p in [
             UIA_IsOffscreenPropertyId,
@@ -114,6 +217,7 @@ pub fn scan(
             UIA_ControlTypePropertyId,
             UIA_BoundingRectanglePropertyId,
             UIA_NamePropertyId,
+            UIA_ClassNamePropertyId,
             UIA_IsKeyboardFocusablePropertyId,
             UIA_IsInvokePatternAvailablePropertyId,
             UIA_IsTogglePatternAvailablePropertyId,
@@ -124,39 +228,54 @@ pub fn scan(
             cache.AddProperty(p)?;
         }
 
-        let root = automation.ElementFromHandle(hwnd)?;
-        let cond = automation.ControlViewCondition()?;
+        let cond = match view {
+            View::Control => automation.ControlViewCondition()?,
+            View::Raw => automation.RawViewCondition()?,
+        };
         let all = root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache)?;
 
+        let mut stats = ScanStats::default();
         let mut out = Vec::new();
-        for i in 0..all.Length()? {
+        let n = all.Length()?;
+        stats.found = n.max(0) as usize;
+        for i in 0..n {
             if out.len() >= max {
-                break;
+                stats.discard(Discard::CapReached);
+                continue;
             }
-            let Ok(el) = all.GetElement(i) else { continue };
+            let Ok(el) = all.GetElement(i) else {
+                stats.discard(Discard::ReadError);
+                continue;
+            };
             if el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(true) {
+                stats.discard(Discard::Offscreen);
                 continue;
             }
             if !el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false) {
+                stats.discard(Discard::Disabled);
                 continue;
             }
             let Ok(r) = el.CachedBoundingRectangle() else {
+                stats.discard(Discard::NoRectangle);
                 continue;
             };
             let full = Rect::new(r.left, r.top, r.right, r.bottom);
             if full.is_empty() {
+                stats.discard(Discard::EmptyRectangle);
                 continue;
             }
             // Keep only what lies inside the window: elements scrolled out of
             // view or belonging to an invisible border are dropped, and a
             // partly visible one is labelled (and clicked) where it can be seen.
-            let bounds = Rect::new(window.left, window.top, window.right, window.bottom);
             let rect = if bounds.is_empty() {
                 full
             } else {
                 match full.intersect(&bounds) {
                     Some(v) if v.area() * 100 >= full.area() * MIN_VISIBLE_PERCENT => v,
-                    _ => continue,
+                    _ => {
+                        stats.discard(Discard::OutsideBounds);
+                        continue;
+                    }
                 }
             };
 
@@ -171,24 +290,250 @@ pub fn scan(
                 ),
                 focusable: cached_bool(&el, UIA_IsKeyboardFocusablePropertyId),
             };
-            let role = el.CachedControlType().ok().and_then(role_from);
+            let ct = el.CachedControlType().ok();
+            let name = el.CachedName().map(|b| b.to_string()).unwrap_or_default();
             // Keep known interactive control types, plus anything else that
             // exposes a real action pattern (custom controls, Chromium divs).
-            let role = match role {
+            // In shell surfaces also keep focusable, named custom controls
+            // (groups, panes, custom): XAML hosts draw some buttons that way.
+            let role = match ct.and_then(role_from) {
                 Some(r) => r,
                 None if caps.any_action() => Role::Other,
-                None => continue,
+                None if shell
+                    && caps.focusable
+                    && !name.trim().is_empty()
+                    && ct.is_some_and(is_container_like) =>
+                {
+                    Role::Other
+                }
+                None => {
+                    stats.discard(Discard::NotInteractive);
+                    continue;
+                }
             };
-            let name = el.CachedName().map(|b| b.to_string()).unwrap_or_default();
+            stats.kept += 1;
+            let class = el
+                .CachedClassName()
+                .map(|b| b.to_string())
+                .unwrap_or_default();
             out.push(Scanned {
                 element: el,
                 info: Element { rect, name, role },
                 caps,
                 source,
+                origin: Origin {
+                    hwnd: hwnd.0 as isize,
+                    strategy,
+                    control_type: ct.map(|c| c.0).unwrap_or(0),
+                    class,
+                },
             });
         }
-        Ok(out)
+        Ok(Report {
+            items: out,
+            stats,
+            millis: started.elapsed().as_millis(),
+        })
     }
+}
+
+#[allow(non_upper_case_globals)]
+fn is_container_like(ct: UIA_CONTROLTYPE_ID) -> bool {
+    matches!(
+        ct,
+        UIA_GroupControlTypeId | UIA_PaneControlTypeId | UIA_CustomControlTypeId
+    )
+}
+
+/// Finds the elements of one Start / Search window.
+///
+/// The first query to a XAML host can come back nearly empty, and the window
+/// rectangle (or the tree behind `ElementFromHandle`) is not always what holds
+/// the content, so several ways of looking are tried, from cheap to wide, and
+/// the one that found most is used:
+///
+/// 1. `control_view`: the window's own tree, limited to the window rectangle.
+/// 2. `control_view_monitor`: same, limited to the monitor instead (when step 1
+///    lost elements to the rectangle).
+/// 3. `raw_view_monitor`: the raw view, which also shows nodes the control view hides.
+/// 4. `from_point`: the element at the centre of the window, climbed to the
+///    top of its own tree (an alternative UI Automation root).
+/// 5. `child_windows`: each visible child window as its own root.
+///
+/// Stops early once a strategy finds enough ([`Settle::MIN_ITEMS`]) or after
+/// about two seconds.
+pub fn scan_surface(automation: &IUIAutomation, hwnd: HWND, max: usize) -> Result<Vec<Scanned>> {
+    let started = Instant::now();
+    let win = window_rect(hwnd);
+    let monitor = monitor_rect(&win);
+    let tag = hwnd.0 as isize;
+    let mut best: Option<Report> = None;
+    let mut first_err: Option<windows::core::Error> = None;
+    let enough = |r: &Report| r.items.len() >= Settle::MIN_ITEMS;
+
+    macro_rules! consider {
+        ($name:expr, $res:expr) => {
+            match $res {
+                Ok(r) => {
+                    crate::diag!(
+                        "scan hwnd=0x{tag:X} strategy={} {} ms={}",
+                        $name,
+                        r.stats,
+                        r.millis
+                    );
+                    if best.as_ref().is_none_or(|b| r.items.len() > b.items.len()) {
+                        best = Some(r);
+                    }
+                }
+                Err(e) => {
+                    crate::diag!("scan hwnd=0x{tag:X} strategy={} FAILED: {e}", $name);
+                    first_err.get_or_insert(e);
+                }
+            }
+            if best.as_ref().is_some_and(enough) || started.elapsed().as_millis() > 2000 {
+                return finish(best, first_err);
+            }
+        };
+    }
+
+    unsafe {
+        match automation.ElementFromHandle(hwnd) {
+            Ok(root) => {
+                consider!(
+                    "control_view",
+                    scan_root(
+                        automation,
+                        &root,
+                        hwnd,
+                        win,
+                        Source::Shell,
+                        max,
+                        View::Control,
+                        "control_view"
+                    )
+                );
+                if best
+                    .as_ref()
+                    .is_some_and(|b| b.stats.discarded(Discard::OutsideBounds) > 0)
+                {
+                    consider!(
+                        "control_view_monitor",
+                        scan_root(
+                            automation,
+                            &root,
+                            hwnd,
+                            monitor,
+                            Source::Shell,
+                            max,
+                            View::Control,
+                            "control_view_monitor"
+                        )
+                    );
+                }
+                consider!(
+                    "raw_view_monitor",
+                    scan_root(
+                        automation,
+                        &root,
+                        hwnd,
+                        monitor,
+                        Source::Shell,
+                        max,
+                        View::Raw,
+                        "raw_view_monitor"
+                    )
+                );
+            }
+            Err(e) => {
+                crate::diag!("ElementFromHandle(0x{tag:X}) FAILED: {e}");
+                first_err.get_or_insert(e);
+            }
+        }
+
+        // Alternative roots.
+        if let Some(root) = root_from_point(automation, &win) {
+            consider!(
+                "from_point",
+                scan_root(
+                    automation,
+                    &root,
+                    hwnd,
+                    monitor,
+                    Source::Shell,
+                    max,
+                    View::Control,
+                    "from_point"
+                )
+            );
+        }
+        for child in child_windows(hwnd).into_iter().take(8) {
+            if let Ok(root) = automation.ElementFromHandle(child) {
+                let r = scan_root(
+                    automation,
+                    &root,
+                    hwnd,
+                    monitor,
+                    Source::Shell,
+                    max,
+                    View::Control,
+                    "child_windows",
+                );
+                consider!("child_windows", r);
+            }
+        }
+    }
+    finish(best, first_err)
+}
+
+fn finish(best: Option<Report>, err: Option<windows::core::Error>) -> Result<Vec<Scanned>> {
+    match (best, err) {
+        (Some(b), _) => Ok(b.items),
+        (None, Some(e)) => Err(e),
+        (None, None) => Ok(Vec::new()),
+    }
+}
+
+/// Element at the centre of `r`, climbed to the top of its own tree (the child
+/// of the desktop root). Another way to reach a tree `ElementFromHandle` misses.
+unsafe fn root_from_point(automation: &IUIAutomation, r: &Rect) -> Option<IUIAutomationElement> {
+    if r.is_empty() {
+        return None;
+    }
+    let (cx, cy) = r.center();
+    let mut el = automation.ElementFromPoint(POINT { x: cx, y: cy }).ok()?;
+    let desktop = automation.GetRootElement().ok()?;
+    let walker = automation.ControlViewWalker().ok()?;
+    for _ in 0..40 {
+        match walker.GetParentElement(&el) {
+            Ok(parent) => {
+                if automation
+                    .CompareElements(&parent, &desktop)
+                    .map(|b| b.as_bool())
+                    .unwrap_or(true)
+                {
+                    break;
+                }
+                el = parent;
+            }
+            Err(_) => break,
+        }
+    }
+    Some(el)
+}
+
+fn child_windows(parent: HWND) -> Vec<HWND> {
+    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
+        let v = &mut *(lp.0 as *mut Vec<HWND>);
+        if IsWindowVisible(hwnd).as_bool() {
+            v.push(hwnd);
+        }
+        TRUE
+    }
+    let mut v: Vec<HWND> = Vec::new();
+    unsafe {
+        let _ = EnumChildWindows(parent, Some(cb), LPARAM(&mut v as *mut Vec<HWND> as isize));
+    }
+    v
 }
 
 fn cached_bool(el: &IUIAutomationElement, prop: UIA_PROPERTY_ID) -> bool {
@@ -253,6 +598,15 @@ pub fn activate(
                 }
             }
         }
+        let shell = item.source == Source::Shell;
+        if shell {
+            // Start / Search items: a tile or list row often offers SelectionItem
+            // (which only highlights it) next to a default action that really
+            // launches it, so launching comes before selecting.
+            if let Some(m) = shell_activation(item) {
+                return Ok(m);
+            }
+        }
         if caps.toggle {
             if let Some(p) = pattern::<IUIAutomationTogglePattern>(el, UIA_TogglePatternId) {
                 if p.Toggle().is_ok() {
@@ -260,7 +614,7 @@ pub fn activate(
                 }
             }
         }
-        if caps.selection_item {
+        if caps.selection_item && !shell {
             if let Some(p) =
                 pattern::<IUIAutomationSelectionItemPattern>(el, UIA_SelectionItemPatternId)
             {
@@ -292,10 +646,28 @@ pub fn activate(
                 }
             }
         }
-        if allow_synthetic_click {
-            return synthetic_click(&item.info.rect, false)
-                .map(|()| ActivationMethod::SyntheticClick)
-                .map_err(|e| format!("synthetic click failed: {e}"));
+        if shell {
+            if let Some(m) = invoke_relative(el) {
+                return Ok(m);
+            }
+        }
+        // The menu is in front and the element is on screen with valid
+        // coordinates, so a real click is a safe last resort there.
+        if allow_synthetic_click || (shell && !item.info.rect.is_empty()) {
+            let clicked = synthetic_click(&item.info.rect, false);
+            if let Err(e) = clicked {
+                if shell && caps.selection_item {
+                    if let Some(p) =
+                        pattern::<IUIAutomationSelectionItemPattern>(el, UIA_SelectionItemPatternId)
+                    {
+                        if p.Select().is_ok() {
+                            return Ok(ActivationMethod::Select);
+                        }
+                    }
+                }
+                return Err(format!("synthetic click failed: {e}"));
+            }
+            return Ok(ActivationMethod::SyntheticClick);
         }
         if caps.focusable && el.SetFocus().is_ok() {
             return Ok(ActivationMethod::Focus);
@@ -304,6 +676,59 @@ pub fn activate(
     Err("the element does not expose an action Caxi can trigger \
          (enable the synthetic click fallback in Settings to try a mouse click)"
         .to_string())
+}
+
+/// Shell-specific order: expand/collapse (folders), legacy default action,
+/// toggle; selection is left for last by the caller.
+unsafe fn shell_activation(item: &Scanned) -> Option<ActivationMethod> {
+    let el = &item.element;
+    let caps = item.caps;
+    if caps.expand_collapse {
+        if let Some(p) =
+            pattern::<IUIAutomationExpandCollapsePattern>(el, UIA_ExpandCollapsePatternId)
+        {
+            let collapsed = p
+                .CurrentExpandCollapseState()
+                .map(|s| s == ExpandCollapseState_Collapsed)
+                .unwrap_or(true);
+            if (if collapsed { p.Expand() } else { p.Collapse() }).is_ok() {
+                return Some(ActivationMethod::ExpandCollapse);
+            }
+        }
+    }
+    if caps.legacy_default_action {
+        if let Some(p) =
+            pattern::<IUIAutomationLegacyIAccessiblePattern>(el, UIA_LegacyIAccessiblePatternId)
+        {
+            if p.DoDefaultAction().is_ok() {
+                return Some(ActivationMethod::LegacyDefaultAction);
+            }
+        }
+    }
+    None
+}
+
+/// Some elements stand for an action that a neighbour in the tree performs:
+/// the nearest ancestor (up to three levels) or the first descendant that can
+/// be invoked.
+unsafe fn invoke_relative(el: &IUIAutomationElement) -> Option<ActivationMethod> {
+    let create = create_automation().ok()?;
+    let walker = create.ControlViewWalker().ok()?;
+    let mut cur = el.clone();
+    for _ in 0..3 {
+        cur = walker.GetParentElement(&cur).ok()?;
+        if let Some(p) = pattern::<IUIAutomationInvokePattern>(&cur, UIA_InvokePatternId) {
+            if p.Invoke().is_ok() {
+                return Some(ActivationMethod::Invoke);
+            }
+        }
+    }
+    let cond = create
+        .CreatePropertyCondition(UIA_IsInvokePatternAvailablePropertyId, &VARIANT::from(true))
+        .ok()?;
+    let child = el.FindFirst(TreeScope_Descendants, &cond).ok()?;
+    let p = pattern::<IUIAutomationInvokePattern>(&child, UIA_InvokePatternId)?;
+    p.Invoke().ok().map(|()| ActivationMethod::Invoke)
 }
 
 unsafe fn pattern<T: Interface>(el: &IUIAutomationElement, id: UIA_PATTERN_ID) -> Option<T> {
