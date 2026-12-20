@@ -115,6 +115,9 @@ são aproveitadas.
 
 - Etiquetas sobre botões, links, abas, itens de menu, campos, caixas de seleção…
 - Barra de tarefas (uma por monitor, ocultação automática, Windows 10/11, DPI por monitor), com encadeamento automático para o menu aberto.
+- Menu Iniciar (Windows 10/11): aplicativos, blocos, pastas, energia, usuário, configurações e pesquisa, com o menu já aberto ou aberto por uma etiqueta da barra de tarefas; as etiquetas acompanham o menu e somem quando ele fecha.
+- Tema da interface claro, escuro ou automático, independente das cores das etiquetas.
+- Indicador de rolagem que se oculta sozinho após 1 a 10 s (padrão 3 s; opcional).
 - Rolagem universal por teclado, com detecção da área de rolagem (UI Automation `ScrollPattern`) e três métodos de entrega.
 - Aparência personalizável com transparência real e prévia.
 - Perfis por aplicativo/site com herança, importação e exportação.
