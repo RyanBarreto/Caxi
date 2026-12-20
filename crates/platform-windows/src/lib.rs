@@ -18,6 +18,8 @@ pub mod autostart;
 pub mod keymap;
 
 #[cfg(windows)]
+pub mod diag;
+#[cfg(windows)]
 pub mod dialogs;
 #[cfg(windows)]
 pub mod engine;
@@ -48,3 +50,18 @@ pub use engine::{
 };
 #[cfg(windows)]
 pub use uia::ActivationMethod;
+
+/// Makes the process per-monitor DPI aware (v2) before any window exists, so
+/// UI Automation rectangles and overlay coordinates are in the same physical
+/// pixels on every monitor and scale. winit does this too when the first window
+/// is created; doing it first makes it independent of that order. Harmless if
+/// already set.
+#[cfg(windows)]
+pub fn ensure_dpi_awareness() {
+    use windows::Win32::UI::HiDpi::{
+        SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+    };
+    unsafe {
+        let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+    }
+}
