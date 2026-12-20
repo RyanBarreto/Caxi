@@ -1,5 +1,57 @@
 # Changelog
 
+## [2.0.2] - Start menu and Search: structural fix, diagnostic mode
+
+Windows 10 testing of 2.0.1 showed the Start menu and Search still got no usable
+labels (only one stray label outside the menu). 2.0.2 reworks how the menu is
+found and read. It was built and unit-tested without access to a graphical
+Windows 10, so the behaviour on a real machine is **not yet verified**; the new
+diagnostic mode exists to find the cause quickly if it still fails.
+
+### Fixed
+- **Which window is the menu.** The shortcut used to scan whatever
+  `GetForegroundWindow()` returned and only looked at the Start windows when that
+  window already belonged to the Start host. The open menu is now identified by
+  what is on screen (visible, not cloaked, plausible size and class, z-order
+  against the focus window) for every shortcut, so it is found even while the
+  focus is on the taskbar, on nothing or on another process. Start and Search
+  both being up keeps the one on top. `SearchUI.exe` (Windows 10 1903/1909) added.
+- **Menu still loading.** The XAML tree of Start/Search is built on demand, and
+  the main shortcut had no retry (only the taskbar follow-up did). A scan that
+  finds too few elements is repeated (about 2.7 s at most), also for a menu the
+  user opened by hand.
+- **Alternative UI Automation roots.** If the window's own tree gives too little:
+  the same tree limited to the monitor instead of the window rectangle, the raw
+  view, the root reached from the element at the centre of the window, and
+  child windows. The richest result is used.
+- **Custom shell controls.** Focusable, named groups/panes/custom controls of
+  Start/Search are accepted (they were dropped as "not interactive").
+- **Live session lifetime.** A Start/Search session no longer ends because the
+  focus moved to the taskbar, a pop-up or another shell window, nor when Start
+  gives way to Search; it ends when no menu window is on screen or an ordinary
+  window takes the focus.
+- **Overlay above the menu.** The overlay is re-asserted as top-most while a
+  menu is labelled.
+- **Activation of Start items.** Folders expand, launching uses the item's
+  default action before mere selection, an invokable ancestor or descendant is
+  tried, and a real click is the last resort for visible shell items.
+- Per-monitor DPI awareness is requested explicitly at start-up.
+
+### Added
+- **Diagnostic mode** (off by default, no rebuild): Settings > Diagnóstico,
+  `--diagnostico`, `CAXI_DIAG=1`, or an empty `caxi-diagnostico.on` file in
+  `%APPDATA%\Caxi`. Writes `caxi-diagnostico.log` with Windows build, candidate
+  windows (process, class, hwnd, rectangle, cloaked, band), the chosen windows,
+  per-strategy UI Automation counts and discard reasons, timings, one line per
+  label with its origin (and whether it overlaps the menu), the z-order of the
+  overlay against the menu, and the activation method. It never records typed
+  text, search queries, window titles or element names. See `docs/diagnostico.md`.
+
+### Preserved
+Dark theme, no on-screen message while scrolling, labels, colours, transparency,
+shortcuts, per-app and per-site settings, taskbar, scrolling and existing
+configuration files are unchanged (`diagnostics` defaults to off in old files).
+
 ## [2.0.1] - Start menu, temporary scroll indicator, dark theme
 
 ### Added
