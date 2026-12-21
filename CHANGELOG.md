@@ -1,5 +1,53 @@
 # Changelog
 
+## [2.0.3] - Start menu left to Windows, clearer download and docs
+
+After manual testing on a real Windows machine, the Start menu turned out to
+be fully usable by keyboard with Windows' own navigation, so Caxi no longer
+tries to integrate with it. This release removes that code, keeps everything
+else, and reorganises the documentation around downloading the ready-made
+`.exe` from GitHub Releases. This version has been built and unit-tested, but
+it has **not** been checked by hand on Windows yet.
+
+### Removed
+- Dedicated Windows Start menu integration: labels over the Start menu, its
+  detection (the Start host is no longer a "surface"), automatic discovery of
+  its elements after it opens, and the Start-vs-Search arbitration.
+- Obsolete Start menu detection and diagnostic mechanisms: the diagnostic mode
+  (Settings > Diagnóstico, `--diagnostico`, `CAXI_DIAG=1`, the
+  `caxi-diagnostico.on` marker file, `caxi-diagnostico.log`, `docs/diagnostico.md`)
+  and the code that only fed it (element origin tracking, scan statistics, window
+  band / z-order reports). The `diagnostics` key written by 2.0.2 is ignored
+  when an existing `config.toml` is read.
+- Start-specific scroll delivery; the Search host keeps its own.
+
+### Changed
+- Simplified Windows shell integration. The taskbar, its Start button and
+  Search button, pinned and open apps, tray and hidden icons, clock,
+  notifications and quick settings work as before; the Search flyout keeps its
+  detection, retry, live refresh and scroll handling.
+- Activating the taskbar's Start button ends the label session and the
+  automatic follow-up: Caxi leaves the menu to the native keyboard navigation
+  of Windows. While the Start menu has the focus, the label shortcut and scroll
+  mode do nothing, and the taskbar shortcut still labels only the taskbar.
+- Settings text for "Etiquetar automaticamente o menu aberto" and the taskbar
+  hint no longer mention the Start menu.
+- Improved README structure and accessibility (English and Brazilian
+  Portuguese): download button, quick install, first steps, and a table of the
+  files in a release; build instructions moved to a developer section.
+- Updated Windows testing status: the project has been tried manually on a real
+  Windows machine; it remains pre-alpha.
+- Prioritized GitHub Releases as the recommended distribution method.
+- Repository URL in `Cargo.toml` corrected (was a `YOUR_USER` placeholder) to
+  `https://github.com/RyanBarreto/Caxi`.
+- Version bumped to 2.0.3 (workspace, lockfile, executable metadata, UI).
+- `docs/testing-windows.md`: Start menu checks replaced by section Q for 2.0.3.
+
+### Preserved
+Existing `config.toml` files (including those written by 2.0.2 and by Clickless)
+load unchanged. Shortcuts, scroll mode, appearance, profiles, theme, icon and
+the CI workflow are unchanged.
+
 ## [2.0.2] - Start menu and Search: structural fix, diagnostic mode
 
 Windows 10 testing of 2.0.1 showed the Start menu and Search still got no usable
