@@ -4,11 +4,7 @@
 
 <p align="center"><strong>Keyboard navigation for every Windows application, not just the browser.</strong></p>
 
-<p align="center">
-  <a href="https://github.com/RyanBarreto/Caxi/releases"><img alt="Latest version" src="https://img.shields.io/github/v/release/RyanBarreto/Caxi?include_prereleases&label=version&color=3F8A3A"></a>
-  <img alt="Platform: Windows" src="https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-555">
-  <a href="LICENSE"><img alt="License: MIT" src="https://img.shields.io/badge/license-MIT-555"></a>
-</p>
+
 
 Press a global shortcut and short labels appear over everything clickable in the
 active window (and the taskbar). Type a label and the element is activated.
