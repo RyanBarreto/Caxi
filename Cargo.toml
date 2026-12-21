@@ -3,10 +3,10 @@ resolver = "2"
 members = ["crates/core", "crates/platform-windows", "crates/caxi"]
 
 [workspace.package]
-version = "2.0.2"
+version = "2.0.3"
 edition = "2021"
 license = "MIT"
-repository = "https://github.com/YOUR_USER/caxi"
+repository = "https://github.com/RyanBarreto/Caxi"
 rust-version = "1.95"
 
 [profile.release]
