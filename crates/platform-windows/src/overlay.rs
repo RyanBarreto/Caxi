@@ -136,11 +136,7 @@ impl Overlay {
         Ok(o)
     }
 
-    pub fn hwnd(&self) -> windows::Win32::Foundation::HWND {
-        self.win.hwnd()
-    }
-
-    /// Keeps the labels above the menu they belong to (see [`Layered::raise`]).
+    /// Keeps the labels above the flyout they belong to (see [`Layered::raise`]).
     pub fn raise(&self) {
         self.win.raise();
     }

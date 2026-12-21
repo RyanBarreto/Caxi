@@ -9,7 +9,6 @@ use std::fmt;
 
 use std::time::Instant;
 
-use caxi_core::diag::{Discard, ScanStats};
 use caxi_core::shell::Settle;
 use caxi_core::{Element, Rect, Role};
 use windows::core::VARIANT;
@@ -55,20 +54,9 @@ impl Capabilities {
 pub enum Source {
     Window,
     Taskbar,
-    /// Start menu, Search and other shell flyouts (their XAML elements often
+    /// Search and other shell flyouts (their XAML elements often
     /// expose few accessibility patterns, so activation is more forgiving).
     Shell,
-}
-
-/// Where in the accessibility tree a scanned element came from (diagnostics).
-#[derive(Debug, Clone, Default)]
-pub struct Origin {
-    /// Window the scan started from.
-    pub hwnd: isize,
-    /// Which discovery strategy found it (see [`scan_surface`]).
-    pub strategy: &'static str,
-    pub control_type: i32,
-    pub class: String,
 }
 
 /// An element found by a scan: the live UIA object plus plain data about it.
@@ -77,7 +65,6 @@ pub struct Scanned {
     pub info: Element,
     pub caps: Capabilities,
     pub source: Source,
-    pub origin: Origin,
 }
 
 /// How an element was activated. The first three are accessibility patterns
@@ -125,8 +112,8 @@ enum View {
 /// Result of one pass over one root.
 pub struct Report {
     pub items: Vec<Scanned>,
-    pub stats: ScanStats,
-    pub millis: u128,
+    /// Elements dropped because they lay outside the bounds of the scan.
+    pub outside_bounds: usize,
 }
 
 /// Scans `hwnd` and returns visible, enabled, interactive elements.
@@ -142,22 +129,7 @@ pub fn scan(
     unsafe {
         let root = automation.ElementFromHandle(hwnd)?;
         let bounds = window_rect(hwnd);
-        let r = scan_root(
-            automation,
-            &root,
-            hwnd,
-            bounds,
-            source,
-            max,
-            View::Control,
-            "control_view",
-        )?;
-        crate::diag!(
-            "scan hwnd=0x{:X} strategy=control_view source={source:?} {} ms={}",
-            hwnd.0 as isize,
-            r.stats,
-            r.millis
-        );
+        let r = scan_root(automation, &root, bounds, source, max, View::Control)?;
         Ok(r.items)
     }
 }
@@ -196,18 +168,14 @@ fn monitor_rect(r: &Rect) -> Rect {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 fn scan_root(
     automation: &IUIAutomation,
     root: &IUIAutomationElement,
-    hwnd: HWND,
     bounds: Rect,
     source: Source,
     max: usize,
     view: View,
-    strategy: &'static str,
 ) -> Result<Report> {
-    let started = Instant::now();
     let shell = source == Source::Shell;
     unsafe {
         let cache = automation.CreateCacheRequest()?;
@@ -217,7 +185,6 @@ fn scan_root(
             UIA_ControlTypePropertyId,
             UIA_BoundingRectanglePropertyId,
             UIA_NamePropertyId,
-            UIA_ClassNamePropertyId,
             UIA_IsKeyboardFocusablePropertyId,
             UIA_IsInvokePatternAvailablePropertyId,
             UIA_IsTogglePatternAvailablePropertyId,
@@ -234,34 +201,27 @@ fn scan_root(
         };
         let all = root.FindAllBuildCache(TreeScope_Descendants, &cond, &cache)?;
 
-        let mut stats = ScanStats::default();
+        let mut outside_bounds = 0;
         let mut out = Vec::new();
         let n = all.Length()?;
-        stats.found = n.max(0) as usize;
         for i in 0..n {
             if out.len() >= max {
-                stats.discard(Discard::CapReached);
                 continue;
             }
             let Ok(el) = all.GetElement(i) else {
-                stats.discard(Discard::ReadError);
                 continue;
             };
             if el.CachedIsOffscreen().map(|b| b.as_bool()).unwrap_or(true) {
-                stats.discard(Discard::Offscreen);
                 continue;
             }
             if !el.CachedIsEnabled().map(|b| b.as_bool()).unwrap_or(false) {
-                stats.discard(Discard::Disabled);
                 continue;
             }
             let Ok(r) = el.CachedBoundingRectangle() else {
-                stats.discard(Discard::NoRectangle);
                 continue;
             };
             let full = Rect::new(r.left, r.top, r.right, r.bottom);
             if full.is_empty() {
-                stats.discard(Discard::EmptyRectangle);
                 continue;
             }
             // Keep only what lies inside the window: elements scrolled out of
@@ -273,7 +233,7 @@ fn scan_root(
                 match full.intersect(&bounds) {
                     Some(v) if v.area() * 100 >= full.area() * MIN_VISIBLE_PERCENT => v,
                     _ => {
-                        stats.discard(Discard::OutsideBounds);
+                        outside_bounds += 1;
                         continue;
                     }
                 }
@@ -306,33 +266,18 @@ fn scan_root(
                 {
                     Role::Other
                 }
-                None => {
-                    stats.discard(Discard::NotInteractive);
-                    continue;
-                }
+                None => continue,
             };
-            stats.kept += 1;
-            let class = el
-                .CachedClassName()
-                .map(|b| b.to_string())
-                .unwrap_or_default();
             out.push(Scanned {
                 element: el,
                 info: Element { rect, name, role },
                 caps,
                 source,
-                origin: Origin {
-                    hwnd: hwnd.0 as isize,
-                    strategy,
-                    control_type: ct.map(|c| c.0).unwrap_or(0),
-                    class,
-                },
             });
         }
         Ok(Report {
             items: out,
-            stats,
-            millis: started.elapsed().as_millis(),
+            outside_bounds,
         })
     }
 }
@@ -345,7 +290,7 @@ fn is_container_like(ct: UIA_CONTROLTYPE_ID) -> bool {
     )
 }
 
-/// Finds the elements of one Start / Search window.
+/// Finds the elements of one Search window.
 ///
 /// The first query to a XAML host can come back nearly empty, and the window
 /// rectangle (or the tree behind `ElementFromHandle`) is not always what holds
@@ -366,27 +311,19 @@ pub fn scan_surface(automation: &IUIAutomation, hwnd: HWND, max: usize) -> Resul
     let started = Instant::now();
     let win = window_rect(hwnd);
     let monitor = monitor_rect(&win);
-    let tag = hwnd.0 as isize;
     let mut best: Option<Report> = None;
     let mut first_err: Option<windows::core::Error> = None;
     let enough = |r: &Report| r.items.len() >= Settle::MIN_ITEMS;
 
     macro_rules! consider {
-        ($name:expr, $res:expr) => {
+        ($res:expr) => {
             match $res {
                 Ok(r) => {
-                    crate::diag!(
-                        "scan hwnd=0x{tag:X} strategy={} {} ms={}",
-                        $name,
-                        r.stats,
-                        r.millis
-                    );
                     if best.as_ref().is_none_or(|b| r.items.len() > b.items.len()) {
                         best = Some(r);
                     }
                 }
                 Err(e) => {
-                    crate::diag!("scan hwnd=0x{tag:X} strategy={} FAILED: {e}", $name);
                     first_err.get_or_insert(e);
                 }
             }
@@ -399,86 +336,59 @@ pub fn scan_surface(automation: &IUIAutomation, hwnd: HWND, max: usize) -> Resul
     unsafe {
         match automation.ElementFromHandle(hwnd) {
             Ok(root) => {
-                consider!(
-                    "control_view",
-                    scan_root(
+                consider!(scan_root(
+                    automation,
+                    &root,
+                    win,
+                    Source::Shell,
+                    max,
+                    View::Control
+                ));
+                if best.as_ref().is_some_and(|b| b.outside_bounds > 0) {
+                    consider!(scan_root(
                         automation,
                         &root,
-                        hwnd,
-                        win,
-                        Source::Shell,
-                        max,
-                        View::Control,
-                        "control_view"
-                    )
-                );
-                if best
-                    .as_ref()
-                    .is_some_and(|b| b.stats.discarded(Discard::OutsideBounds) > 0)
-                {
-                    consider!(
-                        "control_view_monitor",
-                        scan_root(
-                            automation,
-                            &root,
-                            hwnd,
-                            monitor,
-                            Source::Shell,
-                            max,
-                            View::Control,
-                            "control_view_monitor"
-                        )
-                    );
-                }
-                consider!(
-                    "raw_view_monitor",
-                    scan_root(
-                        automation,
-                        &root,
-                        hwnd,
                         monitor,
                         Source::Shell,
                         max,
-                        View::Raw,
-                        "raw_view_monitor"
-                    )
-                );
+                        View::Control
+                    ));
+                }
+                consider!(scan_root(
+                    automation,
+                    &root,
+                    monitor,
+                    Source::Shell,
+                    max,
+                    View::Raw
+                ));
             }
             Err(e) => {
-                crate::diag!("ElementFromHandle(0x{tag:X}) FAILED: {e}");
                 first_err.get_or_insert(e);
             }
         }
 
         // Alternative roots.
         if let Some(root) = root_from_point(automation, &win) {
-            consider!(
-                "from_point",
-                scan_root(
-                    automation,
-                    &root,
-                    hwnd,
-                    monitor,
-                    Source::Shell,
-                    max,
-                    View::Control,
-                    "from_point"
-                )
-            );
+            consider!(scan_root(
+                automation,
+                &root,
+                monitor,
+                Source::Shell,
+                max,
+                View::Control
+            ));
         }
         for child in child_windows(hwnd).into_iter().take(8) {
             if let Ok(root) = automation.ElementFromHandle(child) {
-                let r = scan_root(
+                consider!(scan_root(
                     automation,
                     &root,
-                    hwnd,
                     monitor,
                     Source::Shell,
                     max,
-                    View::Control,
-                    "child_windows",
-                );
-                consider!("child_windows", r);
+                    View::Control
+                ));
             }
         }
     }
@@ -600,7 +510,7 @@ pub fn activate(
         }
         let shell = item.source == Source::Shell;
         if shell {
-            // Start / Search items: a tile or list row often offers SelectionItem
+            // Search items: a list row often offers SelectionItem
             // (which only highlights it) next to a default action that really
             // launches it, so launching comes before selecting.
             if let Some(m) = shell_activation(item) {

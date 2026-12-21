@@ -29,12 +29,6 @@ fn main() -> eframe::Result {
     let background = std::env::args().any(|a| a == BACKGROUND_ARG);
     let config_path = settings::default_config_path();
     logger::init(&config_path.with_file_name("caxi.log"));
-    // Diagnostic mode (off unless asked for): argument, environment variable or marker file.
-    let diag_path = config_path.with_file_name("caxi-diagnostico.log");
-    let diag_forced = std::env::args().any(|a| a == "--diagnostico")
-        || std::env::var("CAXI_DIAG").is_ok_and(|v| v == "1")
-        || config_path.with_file_name("caxi-diagnostico.on").exists();
-    caxi_windows::diag::init(&diag_path, diag_forced);
     log::info!(
         "Caxi {} starting (background: {background})",
         env!("CARGO_PKG_VERSION")

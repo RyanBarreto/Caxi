@@ -32,10 +32,10 @@ pub const FLYOUT_CLASSES: &[&str] = &[
     "NotifyIconOverflowWindow",
     "TopLevelWindowForOverflowXamlIsland",
 ];
-/// Shell hosts whose windows (Start, Search, quick settings, calendar,
-/// notification centre, task view) are labelled like the taskbar.
+/// Shell hosts whose windows (Search, quick settings, calendar, notification
+/// centre, task view) are labelled like the taskbar. The Start menu host is
+/// deliberately absent: Caxi leaves that menu to the native keyboard navigation.
 pub const SHELL_EXES: &[&str] = &[
-    "startmenuexperiencehost.exe",
     "searchhost.exe",
     "searchapp.exe",
     "searchui.exe",
@@ -48,10 +48,10 @@ pub fn is_taskbar_class(c: &str) -> bool {
     TASKBAR_CLASSES.contains(&c)
 }
 
-/// True when the window is "cloaked" by the shell. Start, Search and other
-/// XAML shell hosts are never destroyed: when closed they stay *visible* to
-/// `IsWindowVisible` but cloaked, so visibility alone cannot tell an open menu
-/// from a closed one.
+/// True when the window is "cloaked" by the shell. Search and other XAML shell
+/// hosts are never destroyed: when closed they stay *visible* to
+/// `IsWindowVisible` but cloaked, so visibility alone cannot tell an open
+/// flyout from a closed one.
 pub fn is_cloaked(hwnd: HWND) -> bool {
     let mut cloaked = 0u32;
     let ok = unsafe {
@@ -77,14 +77,14 @@ pub fn is_on_screen(hwnd: HWND) -> bool {
 }
 
 /// One pass over the top-level windows, top of the z-order first: the
-/// candidate Start / Search windows that are on screen and the focus window.
+/// candidate Search windows that are on screen and the focus window.
 pub struct Snapshot {
     pub candidates: Vec<SurfaceCandidate>,
     pub foreground: ForegroundInfo,
 }
 
 impl Snapshot {
-    /// The windows that make up the open Start menu / Search (see
+    /// The windows that make up the open Search flyout (see
     /// [`caxi_core::shell::choose_surfaces`]); empty when it is closed.
     pub fn surfaces(&self) -> Vec<HWND> {
         caxi_core::shell::choose_surfaces(&self.candidates, &self.foreground)
@@ -120,7 +120,7 @@ pub fn snapshot() -> Snapshot {
         }
         if is_on_screen(hwnd) {
             let exe = exe_name(hwnd);
-            if caxi_core::shell::surface_kind(&exe).is_some() {
+            if caxi_core::shell::is_search_host_exe(&exe) {
                 ctx.candidates.push(SurfaceCandidate {
                     id: hwnd.0 as isize,
                     exe,
@@ -168,96 +168,23 @@ pub fn snapshot() -> Snapshot {
     }
 }
 
-/// The windows of the open Start menu / Search, focused one first. Beyond the
-/// main surface (`Windows.UI.Core.CoreWindow` on Windows 10, the XAML host on
-/// 11) these are the pop-ups it opens (power menu, context menus, flyouts),
-/// which are separate top-level windows of the same process.
-/// Empty when the menu is closed.
-pub fn start_surfaces() -> Vec<HWND> {
+/// The windows of the open Search flyout, focused one first. Beyond the main
+/// surface (`Windows.UI.Core.CoreWindow` on Windows 10, the XAML host on 11)
+/// these are the pop-ups it opens, which are separate top-level windows of the
+/// same process. Empty when the flyout is closed.
+pub fn search_surfaces() -> Vec<HWND> {
     snapshot().surfaces()
 }
 
-/// True if `hwnd` belongs to the Start menu / Search host process.
-pub fn is_start_surface(hwnd: HWND) -> bool {
-    !hwnd.is_invalid() && caxi_core::shell::is_start_host_exe(&exe_name(hwnd))
+/// True if `hwnd` belongs to a Search host process.
+pub fn is_search_surface(hwnd: HWND) -> bool {
+    !hwnd.is_invalid() && caxi_core::shell::is_search_host_exe(&exe_name(hwnd))
 }
 
-/// `GetWindowBand` is exported by user32 but undocumented: it says in which
-/// z-order band a window lives. Windows of a higher band are drawn above every
-/// window of a lower one, whatever their top-most flags. Diagnostics only.
-pub fn window_band(hwnd: HWND) -> Option<u32> {
-    use windows::core::{s, w};
-    use windows::Win32::System::LibraryLoader::{GetModuleHandleW, GetProcAddress};
-    unsafe {
-        let user32 = GetModuleHandleW(w!("user32.dll")).ok()?;
-        let f = GetProcAddress(user32, s!("GetWindowBand"))?;
-        let f: unsafe extern "system" fn(HWND, *mut u32) -> BOOL = std::mem::transmute(f);
-        let mut band = 0u32;
-        f(hwnd, &mut band).as_bool().then_some(band)
-    }
-}
-
-/// One line about a window for the diagnostic log: no title, no text.
-pub fn describe(hwnd: HWND) -> String {
-    use windows::Win32::UI::WindowsAndMessaging::{
-        GetWindow, GetWindowLongPtrW, GWL_EXSTYLE, GW_OWNER, WS_EX_TOPMOST,
-    };
-    let r = rect_of(hwnd);
-    let (owner, topmost) = unsafe {
-        (
-            GetWindow(hwnd, GW_OWNER).map(|h| h.0 as isize).unwrap_or(0),
-            GetWindowLongPtrW(hwnd, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST.0 != 0,
-        )
-    };
-    format!(
-        "hwnd=0x{:X} exe={} class={} rect=({},{},{},{}) {}x{} visible={} cloaked={} topmost={topmost} band={:?} owner=0x{owner:X}",
-        hwnd.0 as isize,
-        exe_name(hwnd),
-        class_name(hwnd),
-        r.left,
-        r.top,
-        r.right,
-        r.bottom,
-        r.width(),
-        r.height(),
-        unsafe { IsWindowVisible(hwnd).as_bool() },
-        is_cloaked(hwnd),
-        window_band(hwnd),
-    )
-}
-
-/// Diagnostic: where the overlay sits in the z-order relative to the menu.
-/// `menu_above_overlay=true` means the menu is drawn over the labels, which
-/// would hide every label that lies on the menu.
-pub fn z_report(overlay: HWND, surfaces: &[HWND]) -> String {
-    struct Ctx {
-        order: Vec<isize>,
-    }
-    unsafe extern "system" fn cb(hwnd: HWND, lp: LPARAM) -> BOOL {
-        (*(lp.0 as *mut Ctx)).order.push(hwnd.0 as isize);
-        TRUE
-    }
-    let mut ctx = Ctx { order: Vec::new() };
-    unsafe {
-        let _ = EnumWindows(Some(cb), LPARAM(&mut ctx as *mut Ctx as isize));
-    }
-    let pos = |h: HWND| ctx.order.iter().position(|&x| x == h.0 as isize);
-    let o = pos(overlay);
-    let mut parts = Vec::new();
-    for s in surfaces {
-        let sz = pos(*s);
-        let above = matches!((o, sz), (Some(o), Some(sz)) if sz < o);
-        parts.push(format!(
-            "surface 0x{:X} z={sz:?} menu_above_overlay={above} band={:?}",
-            s.0 as isize,
-            window_band(*s)
-        ));
-    }
-    format!(
-        "z-order: overlay z={o:?} band={:?}; {}",
-        window_band(overlay),
-        parts.join("; ")
-    )
+/// True if `hwnd` belongs to the Start menu host process, which Caxi never
+/// scans, labels or scrolls.
+pub fn is_start_menu(hwnd: HWND) -> bool {
+    !hwnd.is_invalid() && caxi_core::shell::is_start_menu_exe(&exe_name(hwnd))
 }
 
 fn visible_windows_with_class(classes: &[&str]) -> Vec<HWND> {
@@ -295,7 +222,7 @@ pub fn flyouts() -> Vec<HWND> {
     visible_windows_with_class(FLYOUT_CLASSES)
 }
 
-/// True for windows that belong to the shell (taskbar, its flyouts, Start…).
+/// True for windows that belong to the shell (taskbar, its flyouts, Search…).
 pub fn is_shell_window(hwnd: HWND) -> bool {
     let c = class_name(hwnd);
     is_taskbar_class(&c) || FLYOUT_CLASSES.contains(&c.as_str()) || {

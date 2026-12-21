@@ -328,10 +328,6 @@ impl Layered {
         }
     }
 
-    pub fn hwnd(&self) -> HWND {
-        self.hwnd
-    }
-
     /// Puts the window back at the top of the top-most windows without
     /// activating it (the menu underneath keeps the focus). Cheap enough to
     /// repeat while a menu that keeps re-asserting itself is being labelled.

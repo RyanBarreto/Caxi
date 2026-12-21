@@ -28,13 +28,9 @@ pub struct Config {
     pub synthetic_click_fallback: bool,
     /// Also label the taskbar when hints are shown for a window.
     pub include_taskbar: bool,
-    /// After activating a taskbar item that opens a flyout (Start, hidden
-    /// icons, quick settings…), label the flyout automatically.
+    /// After activating a taskbar item that opens a flyout (hidden icons,
+    /// quick settings, calendar, search…), label the flyout automatically.
     pub taskbar_follow_up: bool,
-    /// Diagnostic mode: write `caxi-diagnostico.log` (no names, titles or typed
-    /// text). Off by default; also switched on by `--diagnostico`, the
-    /// `CAXI_DIAG=1` environment variable or a `caxi-diagnostico.on` file.
-    pub diagnostics: bool,
     /// Colour scheme of the settings window (not of the hint labels).
     pub theme: ThemeMode,
     /// The global profile: every option, used wherever no profile overrides it.
@@ -51,7 +47,6 @@ impl Default for Config {
             synthetic_click_fallback: false,
             include_taskbar: true,
             taskbar_follow_up: true,
-            diagnostics: false,
             theme: ThemeMode::default(),
             global: Settings::default(),
             profiles: Vec::new(),
@@ -412,6 +407,27 @@ mod tests {
         let loaded = Config::load(&path);
         assert_eq!(loaded.config, c);
         assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+    }
+
+    #[test]
+    fn v2_0_2_file_with_the_removed_diagnostics_key_still_loads() {
+        // Caxi 2.0.2 wrote `diagnostics`; 2.0.3 no longer has that option and
+        // must read such files as if the key were not there.
+        let path = temp_path("v202");
+        write(
+            &path,
+            "version = 2\nenabled = false\nstart_with_windows = true\n\
+             include_taskbar = false\ntaskbar_follow_up = false\n\
+             diagnostics = true\ntheme = \"dark\"\n\n\
+             [global]\nalphabet = \"jkluio\"\n",
+        );
+        let loaded = Config::load(&path);
+        let c = &loaded.config;
+        assert!(loaded.warnings.is_empty(), "{:?}", loaded.warnings);
+        assert!(!c.enabled && c.start_with_windows);
+        assert!(!c.include_taskbar && !c.taskbar_follow_up);
+        assert_eq!(c.theme, ThemeMode::Dark);
+        assert_eq!(c.global.alphabet, "jkluio");
     }
 
     #[test]

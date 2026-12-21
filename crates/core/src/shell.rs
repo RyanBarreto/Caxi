@@ -1,49 +1,41 @@
-//! Pure policy for the Windows shell surfaces (Start menu, Search): which
-//! processes host them, how long to keep looking for them after a taskbar item
-//! opened one, and when an open hint session should refresh itself.
+//! Pure policy for the Windows shell surfaces Caxi labels: the Search flyout
+//! (which processes host it, how long to keep looking for a flyout after a
+//! taskbar item opened one, and when an open hint session should refresh
+//! itself) and the other taskbar flyouts.
+//!
+//! The Start menu is deliberately **not** a surface: Windows already lets the
+//! user drive it with the keyboard, so Caxi never scans, labels or follows it
+//! (see [`is_start_menu_exe`]).
 //!
 //! The Windows crate does the actual window and UI Automation work; the rules
 //! live here so they run (and are tested) on every platform.
 
 use crate::element::{fingerprint_eq, Rect};
 
-/// Executables that host the Start menu and the search flyout.
+/// Executable that hosts the Start menu (Windows 10 1903+ and 11).
+const START_MENU_EXE: &str = "startmenuexperiencehost.exe";
+
+/// Executables that host the Search flyout.
 ///
-/// * `startmenuexperiencehost.exe`: Start menu (Windows 10 and 11).
 /// * `searchapp.exe`: Search / Cortana pane (Windows 10 2004 and later).
 /// * `searchui.exe`: Search / Cortana pane (Windows 10 1903 and 1909).
 /// * `searchhost.exe`: Search pane (Windows 11).
 ///
 /// A process on this list is only a *candidate*: see [`choose_surfaces`], which
 /// also looks at what is really on screen, its size and its place in the
-/// z-order before anything is treated as the open menu.
-pub const START_HOST_EXES: &[&str] = &[
-    "startmenuexperiencehost.exe",
-    "searchhost.exe",
-    "searchapp.exe",
-    "searchui.exe",
-];
+/// z-order before anything is treated as the open flyout.
+pub const SEARCH_HOST_EXES: &[&str] = &["searchhost.exe", "searchapp.exe", "searchui.exe"];
 
-/// True for the processes that draw the Start menu / search UI.
-pub fn is_start_host_exe(exe: &str) -> bool {
+/// True for the process that draws the Start menu. Caxi leaves that menu to
+/// the native keyboard navigation of Windows.
+pub fn is_start_menu_exe(exe: &str) -> bool {
+    exe.trim().eq_ignore_ascii_case(START_MENU_EXE)
+}
+
+/// True for the processes that draw the Search flyout.
+pub fn is_search_host_exe(exe: &str) -> bool {
     let e = exe.trim().to_ascii_lowercase();
-    START_HOST_EXES.contains(&e.as_str())
-}
-
-/// What a shell surface is, judging by the process that draws it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SurfaceKind {
-    Start,
-    Search,
-}
-
-/// `None` for processes that are not Start / Search hosts.
-pub fn surface_kind(exe: &str) -> Option<SurfaceKind> {
-    match exe.trim().to_ascii_lowercase().as_str() {
-        "startmenuexperiencehost.exe" => Some(SurfaceKind::Start),
-        "searchhost.exe" | "searchapp.exe" | "searchui.exe" => Some(SurfaceKind::Search),
-        _ => None,
-    }
+    SEARCH_HOST_EXES.contains(&e.as_str())
 }
 
 /// Smallest side, in pixels, of a window that can be a menu. Hosts own many
@@ -60,7 +52,7 @@ const IGNORED_SURFACE_CLASSES: &[&str] = &[
     "CiceroUIWndFrame",
 ];
 
-/// A top-level window of a Start / Search host process that is on screen
+/// A top-level window of a Search host process that is on screen
 /// (visible, not cloaked), as seen by one pass over the window list.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SurfaceCandidate {
@@ -85,17 +77,17 @@ pub struct ForegroundInfo {
 
 /// Plumbing windows and slivers are not menus.
 pub fn is_plausible_surface(c: &SurfaceCandidate) -> bool {
-    surface_kind(&c.exe).is_some()
+    is_search_host_exe(&c.exe)
         && c.rect.width() >= MIN_SURFACE_SIDE
         && c.rect.height() >= MIN_SURFACE_SIDE
         && !IGNORED_SURFACE_CLASSES.contains(&c.class.as_str())
 }
 
 /// Windows that belong to the shell (taskbar and flyouts), whose focus moving
-/// around says nothing about the user leaving the Start menu.
+/// around says nothing about the user leaving the Search flyout. The Start menu
+/// is not in this list: when it takes the focus, the flyout session is over.
 pub fn is_shell_foreground(fg: &ForegroundInfo) -> bool {
     const SHELL: &[&str] = &[
-        "startmenuexperiencehost.exe",
         "searchhost.exe",
         "searchapp.exe",
         "searchui.exe",
@@ -113,19 +105,17 @@ pub fn is_shell_foreground(fg: &ForegroundInfo) -> bool {
         || CLASSES.contains(&fg.class.as_str())
 }
 
-/// Which windows are "the Start menu / Search" right now.
+/// Which windows are "the Search flyout" right now.
 ///
-/// The focus window alone is not a reliable answer: while Start is opening
+/// The focus window alone is not a reliable answer: while Search is opening
 /// (or after a click on the taskbar button) the focus can be on the taskbar, on
 /// nothing, or on another process. So the decision looks at what is on screen:
 ///
-/// 1. Only plausible windows of the host processes count (size, class).
+/// 1. Only plausible windows of the Search host processes count (size, class).
 /// 2. They count as *open and in front* when the focus is on one of them, on
 ///    nothing, or on the shell (taskbar, flyouts); or, when the focus is on an
-///    ordinary window, when a menu window sits above it in the z-order. A
+///    ordinary window, when a Search window sits above it in the z-order. A
 ///    stale uncloaked window below the focused application is ignored.
-/// 3. When both Start and Search are up, only the kind on top is kept (the
-///    other one is covered), together with the pop-ups of that same process.
 ///
 /// The result is ordered: the focused window first, then top to bottom.
 pub fn choose_surfaces(candidates: &[SurfaceCandidate], fg: &ForegroundInfo) -> Vec<isize> {
@@ -149,17 +139,6 @@ pub fn choose_surfaces(candidates: &[SurfaceCandidate], fg: &ForegroundInfo) -> 
     }
     plausible.sort_by_key(|c| c.z);
 
-    // Start and Search both up: keep the kind that is on top.
-    let top_kind = fg
-        .id
-        .and_then(|id| plausible.iter().find(|c| c.id == id))
-        .or_else(|| plausible.first())
-        .and_then(|c| surface_kind(&c.exe));
-    let kinds_present = |k: SurfaceKind| plausible.iter().any(|c| surface_kind(&c.exe) == Some(k));
-    if kinds_present(SurfaceKind::Start) && kinds_present(SurfaceKind::Search) {
-        plausible.retain(|c| surface_kind(&c.exe) == top_kind);
-    }
-
     let mut out: Vec<isize> = Vec::with_capacity(plausible.len());
     if let Some(id) = fg.id.filter(|id| plausible.iter().any(|c| c.id == *id)) {
         out.push(id);
@@ -176,7 +155,7 @@ pub fn choose_surfaces(candidates: &[SurfaceCandidate], fg: &ForegroundInfo) -> 
 /// up. The first query to a XAML host can find almost nothing (the tree is
 /// built on demand), so a scan that found too few elements is repeated a few
 /// times, with a bounded total wait. Unlike [`FollowUp`] (which waits for a
-/// flyout to appear) this runs inside one scan, so it also serves a menu the
+/// flyout to appear) this runs inside one scan, so it also serves a flyout the
 /// user opened by hand.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Settle {
@@ -208,10 +187,10 @@ impl Settle {
     }
 }
 
-/// Whether the focus moving to `fg` means the user left a live Start/Search
-/// session. Pop-ups and the taskbar take the focus from the menu without the
-/// menu being closed; only an ordinary window (or a different, unrelated
-/// process) counts as leaving.
+/// Whether the focus moving to `fg` means the user left a live Search
+/// session. Pop-ups and the taskbar take the focus from the flyout without it
+/// being closed; only an ordinary window (or a different, unrelated process,
+/// the Start menu included) counts as leaving.
 pub fn focus_left_menu(
     fg: &ForegroundInfo,
     session_target: Option<isize>,
@@ -227,9 +206,8 @@ pub fn focus_left_menu(
 }
 
 /// After a taskbar item was activated, the flyout it opens may need a while
-/// before it is on screen and before its accessibility tree is populated (the
-/// first time Start opens it can take well over a second). So instead of one
-/// look at a fixed delay, Caxi looks again a few times.
+/// before it is on screen and before its accessibility tree is populated. So
+/// instead of one look at a fixed delay, Caxi looks again a few times.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FollowUp {
     attempt: u8,
@@ -267,10 +245,10 @@ impl FollowUp {
     }
 }
 
-/// Decides when labels over a live surface (Start menu) are re-read.
+/// Decides when labels over a live surface (the Search flyout) are re-read.
 ///
-/// The menu changes while it is open: a folder expands, the power menu opens,
-/// search results arrive, the list scrolls. A re-scan runs on a worker thread;
+/// The flyout changes while it is open: search results arrive, the list
+/// scrolls. A re-scan runs on a worker thread;
 /// its result replaces the labels only if the content really changed and the
 /// user is not in the middle of typing a label.
 #[derive(Debug, Clone)]
@@ -348,34 +326,80 @@ mod tests {
 
     const CORE: &str = "Windows.UI.Core.CoreWindow";
 
+    const SEARCH: &str = "searchhost.exe";
+    const START: &str = "startmenuexperiencehost.exe";
+
     #[test]
-    fn searchui_is_a_search_host_but_other_shell_processes_are_not_surfaces() {
-        assert!(is_start_host_exe("SearchUI.exe"));
-        assert_eq!(surface_kind("SearchUI.exe"), Some(SurfaceKind::Search));
-        assert_eq!(
-            surface_kind("StartMenuExperienceHost.exe"),
-            Some(SurfaceKind::Start)
-        );
+    fn search_hosts_are_surfaces_but_other_shell_processes_are_not() {
+        for e in ["SearchUI.exe", "searchhost.exe", " SearchApp.exe "] {
+            assert!(is_search_host_exe(e), "{e}");
+        }
         for e in [
+            "StartMenuExperienceHost.exe",
             "ShellExperienceHost.exe",
             "explorer.exe",
             "ApplicationFrameHost.exe",
+            "chrome.exe",
             "",
         ] {
-            assert_eq!(surface_kind(e), None, "{e}");
+            assert!(!is_search_host_exe(e), "{e}");
         }
     }
 
     #[test]
-    fn start_is_found_when_the_focus_is_on_another_process() {
-        // The menu is open and on top, but GetForegroundWindow says "chrome".
-        let c = [cand(10, "startmenuexperiencehost.exe", CORE, 1)];
+    fn the_start_menu_host_is_recognised_but_is_not_a_search_host() {
+        for e in [
+            "StartMenuExperienceHost.exe",
+            " startmenuexperiencehost.exe ",
+        ] {
+            assert!(is_start_menu_exe(e), "{e}");
+            assert!(!is_search_host_exe(e), "{e}");
+        }
+        for e in [
+            "searchhost.exe",
+            "shellexperiencehost.exe",
+            "explorer.exe",
+            "",
+        ] {
+            assert!(!is_start_menu_exe(e), "{e}");
+        }
+    }
+
+    #[test]
+    fn the_start_menu_is_never_chosen_as_a_surface() {
+        let c = [cand(10, START, CORE, 1)];
+        // Not whatever the focus is: on it, on nothing, on the taskbar, elsewhere.
+        for f in [
+            fg(Some(10), START, CORE, Some(1)),
+            fg(None, "", "", None),
+            fg(Some(7), "explorer.exe", "Shell_TrayWnd", Some(9)),
+            fg(Some(99), "chrome.exe", "Chrome_WidgetWin_1", Some(5)),
+        ] {
+            assert!(choose_surfaces(&c, &f).is_empty());
+        }
+    }
+
+    #[test]
+    fn with_start_and_search_up_only_search_is_chosen() {
+        let c = [
+            cand(1, START, CORE, 1),
+            cand(2, START, "Xaml_WindowedPopupClass", 2),
+            cand(3, SEARCH, CORE, 6),
+        ];
+        let f = fg(None, "", "", None);
+        assert_eq!(choose_surfaces(&c, &f), vec![3]);
+    }
+
+    #[test]
+    fn search_is_found_when_the_focus_is_on_another_process() {
+        // The flyout is open and on top, but GetForegroundWindow says "chrome".
+        let c = [cand(10, SEARCH, CORE, 1)];
         let f = fg(Some(99), "chrome.exe", "Chrome_WidgetWin_1", Some(5));
         assert_eq!(choose_surfaces(&c, &f), vec![10]);
     }
 
     #[test]
-    fn a_stale_window_below_the_focused_app_is_not_a_menu() {
+    fn a_stale_window_below_the_focused_app_is_not_a_flyout() {
         let c = [cand(10, "searchapp.exe", CORE, 30)];
         let f = fg(Some(99), "chrome.exe", "Chrome_WidgetWin_1", Some(2));
         assert!(choose_surfaces(&c, &f).is_empty());
@@ -385,8 +409,8 @@ mod tests {
     }
 
     #[test]
-    fn focus_on_nothing_or_on_the_taskbar_counts_as_menu_open() {
-        let c = [cand(10, "startmenuexperiencehost.exe", CORE, 4)];
+    fn focus_on_nothing_or_on_the_taskbar_counts_as_flyout_open() {
+        let c = [cand(10, SEARCH, CORE, 4)];
         assert_eq!(choose_surfaces(&c, &fg(None, "", "", None)), vec![10]);
         let bar = fg(Some(7), "explorer.exe", "Shell_TrayWnd", Some(9));
         assert_eq!(choose_surfaces(&c, &bar), vec![10]);
@@ -394,7 +418,7 @@ mod tests {
 
     #[test]
     fn tiny_helper_windows_and_plumbing_classes_are_ignored() {
-        let mut tiny = cand(1, "startmenuexperiencehost.exe", CORE, 1);
+        let mut tiny = cand(1, SEARCH, CORE, 1);
         tiny.rect = Rect::new(0, 0, 1, 1);
         let ime = cand(2, "searchapp.exe", "MSCTFIME UI", 2);
         let sliver = SurfaceCandidate {
@@ -408,38 +432,12 @@ mod tests {
     #[test]
     fn the_focused_surface_comes_first_then_top_to_bottom() {
         let c = [
-            cand(1, "startmenuexperiencehost.exe", CORE, 6),
-            cand(
-                2,
-                "startmenuexperiencehost.exe",
-                "Xaml_WindowedPopupClass",
-                2,
-            ),
-            cand(3, "startmenuexperiencehost.exe", CORE, 4),
+            cand(1, SEARCH, CORE, 6),
+            cand(2, SEARCH, "Xaml_WindowedPopupClass", 2),
+            cand(3, SEARCH, CORE, 4),
         ];
-        let f = fg(Some(3), "startmenuexperiencehost.exe", CORE, Some(4));
+        let f = fg(Some(3), SEARCH, CORE, Some(4));
         assert_eq!(choose_surfaces(&c, &f), vec![3, 2, 1]);
-    }
-
-    #[test]
-    fn with_start_and_search_up_only_the_one_on_top_is_kept() {
-        let c = [
-            cand(1, "startmenuexperiencehost.exe", CORE, 8),
-            cand(2, "searchapp.exe", CORE, 3),
-        ];
-        let f = fg(None, "", "", None);
-        assert_eq!(choose_surfaces(&c, &f), vec![2]);
-        // And the other way round (power menu pop-up of Start over a stale search).
-        let c = [
-            cand(
-                1,
-                "startmenuexperiencehost.exe",
-                "Xaml_WindowedPopupClass",
-                1,
-            ),
-            cand(2, "searchapp.exe", CORE, 5),
-        ];
-        assert_eq!(choose_surfaces(&c, &f), vec![1]);
     }
 
     #[test]
@@ -475,7 +473,7 @@ mod tests {
         let surfaces = [10, 11];
         let tray = fg(Some(7), "explorer.exe", "Shell_TrayWnd", Some(3));
         assert!(!focus_left_menu(&tray, Some(10), &surfaces));
-        let popup = fg(Some(11), "startmenuexperiencehost.exe", "X", Some(1));
+        let popup = fg(Some(11), SEARCH, "X", Some(1));
         assert!(!focus_left_menu(&popup, Some(10), &surfaces));
         assert!(!focus_left_menu(
             &fg(None, "", "", None),
@@ -484,20 +482,9 @@ mod tests {
         ));
         let other = fg(Some(99), "notepad.exe", "Notepad", Some(2));
         assert!(focus_left_menu(&other, Some(10), &surfaces));
-    }
-
-    #[test]
-    fn recognises_the_hosts_of_start_and_search() {
-        for e in [
-            "StartMenuExperienceHost.exe",
-            "searchhost.exe",
-            " SearchApp.exe ",
-        ] {
-            assert!(is_start_host_exe(e), "{e}");
-        }
-        for e in ["explorer.exe", "shellexperiencehost.exe", "", "chrome.exe"] {
-            assert!(!is_start_host_exe(e), "{e}");
-        }
+        // The Start menu taking the focus ends the session: Caxi steps aside.
+        let start = fg(Some(98), START, CORE, Some(1));
+        assert!(focus_left_menu(&start, Some(10), &surfaces));
     }
 
     #[test]

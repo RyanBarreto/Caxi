@@ -18,7 +18,6 @@ pub mod autostart;
 pub mod keymap;
 
 #[cfg(windows)]
-pub mod diag;
 #[cfg(windows)]
 pub mod dialogs;
 #[cfg(windows)]

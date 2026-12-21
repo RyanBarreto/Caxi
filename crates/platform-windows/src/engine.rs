@@ -240,7 +240,7 @@ struct ScanRequest {
 /// `wParam` of [`WM_APP_ACTIVATED`]: where the activated element lived.
 const ORIGIN_OTHER: usize = 0;
 const ORIGIN_TASKBAR: usize = 1;
-const ORIGIN_START: usize = 2;
+const ORIGIN_SEARCH: usize = 2;
 
 struct ScanOutput {
     request: ScanRequest,
@@ -266,8 +266,8 @@ struct HintSession {
     request: ScanRequest,
     appearance: Appearance,
     alphabet: String,
-    /// Start menu / search windows on screen when the session began. Non-empty
-    /// makes this a *live* session: it follows the menu (refresh, closing).
+    /// Search flyout windows on screen when the session began. Non-empty makes
+    /// this a *live* session: it follows the flyout (refresh, closing).
     surfaces: Vec<isize>,
     live: Option<LiveRefresh>,
     /// `scan_seq` of the background re-scan in flight, if any.
@@ -370,8 +370,8 @@ struct ScrollSession {
     /// What the indicator currently says (text, dimmed).
     text: (String, bool),
     indicator_failed: bool,
-    /// The window being scrolled belongs to the Start menu / search host.
-    shell_target: bool,
+    /// The window being scrolled belongs to the Search host.
+    search_target: bool,
 }
 
 struct Slot {
@@ -503,7 +503,6 @@ fn run(
         indicator_timer: None,
         quit_deadline: None,
     };
-    crate::diag::set_from_config(eng.config.diagnostics);
     eng.start();
 
     let mut msg = MSG::default();
@@ -648,7 +647,6 @@ impl Engine {
         // Enabled is owned by the tray/engine; never let a stale GUI copy flip it.
         c.enabled = self.config.enabled;
         self.config = c;
-        crate::diag::set_from_config(self.config.diagnostics);
         self.clear_failures();
         self.recompute_fg();
         self.sync_hotkeys();
@@ -933,14 +931,6 @@ impl Engine {
             Phase::Scanning { .. } => return,
             Phase::Idle => {}
         }
-        crate::diag!(
-            "hotkey pressed: {}",
-            if kind == ScanKind::Window {
-                "window"
-            } else {
-                "taskbar"
-            }
-        );
         self.end_scroll();
         self.preview = None;
         let settings = &self.fg.resolved.settings;
@@ -958,40 +948,16 @@ impl Engine {
             return;
         }
         let mut target = unsafe { GetForegroundWindow() };
-        // The open Start menu / Search wins over whatever GetForegroundWindow
-        // says: the focus can still be on the taskbar, on nothing, or even on
-        // another process while the menu is on screen.
-        let snap = taskbar::snapshot();
-        let surfaces = snap.surfaces();
-        crate::diag!(
-            "start_scan kind={} follow_up={follow_up} foreground=[{}] candidates={} surfaces={}",
-            if kind == ScanKind::Window {
-                "window"
-            } else {
-                "taskbar"
-            },
-            if target.is_invalid() {
-                "none".to_string()
-            } else {
-                taskbar::describe(target)
-            },
-            snap.candidates.len(),
-            surfaces.len()
-        );
-        for c in &snap.candidates {
-            crate::diag!(
-                "surface candidate hwnd=0x{:X} exe={} class={} rect=({},{},{},{}) z={} chosen={}",
-                c.id,
-                c.exe,
-                c.class,
-                c.rect.left,
-                c.rect.top,
-                c.rect.right,
-                c.rect.bottom,
-                c.z,
-                surfaces.iter().any(|h| h.0 as isize == c.id)
-            );
+        // The Start menu belongs to the native keyboard navigation of Windows:
+        // Caxi neither labels it nor takes its keys.
+        if kind == ScanKind::Window && taskbar::is_start_menu(target) {
+            log::debug!("the Start menu has the focus; Caxi stays out of it");
+            return;
         }
+        // The open Search flyout wins over whatever GetForegroundWindow says:
+        // the focus can still be on the taskbar, on nothing, or even on
+        // another process while the flyout is on screen.
+        let surfaces = taskbar::snapshot().surfaces();
         if kind == ScanKind::Window {
             if let Some(first) = surfaces.first() {
                 target = *first;
@@ -1049,7 +1015,7 @@ impl Engine {
 
     fn on_scan_done(&mut self) {
         while let Ok((seq, SendBox(result))) = self.scan_rx.try_recv() {
-            // A background refresh of the labels over the Start menu?
+            // A background refresh of the labels over the Search flyout?
             if matches!(&self.phase, Phase::Hinting(s) if s.refresh_seq == Some(seq)) {
                 self.on_refresh_done(result);
                 continue;
@@ -1064,6 +1030,14 @@ impl Engine {
                     self.scan_is_follow_up = false;
                     log::warn!("scan failed: {e}");
                     self.emit(Event::ScanFailed(e));
+                }
+                Ok(_)
+                    if self.scan_is_follow_up
+                        && taskbar::is_start_menu(unsafe { GetForegroundWindow() }) =>
+                {
+                    // The item was the Start button and the menu is up: no labels,
+                    // the native keyboard navigation of Windows takes over.
+                    self.scan_is_follow_up = false;
                 }
                 Ok(out) => {
                     // The flyout a taskbar item opened can be on screen before its
@@ -1155,18 +1129,12 @@ impl Engine {
             }
         };
         let now = Instant::now();
-        // A session over the Start menu follows it while it is open.
-        let surfaces: Vec<isize> = taskbar::start_surfaces()
+        // A session over the Search flyout follows it while it is open.
+        let surfaces: Vec<isize> = taskbar::search_surfaces()
             .into_iter()
             .map(|h| h.0 as isize)
             .collect();
         let live = (!surfaces.is_empty()).then(|| LiveRefresh::new(fingerprint_of(&items), 0));
-        if crate::diag::enabled() {
-            let hw: Vec<HWND> = surfaces.iter().map(|&h| HWND(h as *mut _)).collect();
-            log_labels(&items, &hints, &hw);
-            crate::diag!("{}", taskbar::z_report(overlay.hwnd(), &hw));
-            crate::diag::log_displays();
-        }
         self.phase = Phase::Hinting(Box::new(HintSession {
             items,
             hints,
@@ -1187,7 +1155,7 @@ impl Engine {
         self.ensure_timer();
     }
 
-    /// Re-reads the Start menu in the background if it is time to (see [`LiveRefresh`]).
+    /// Re-reads the Search flyout in the background if it is time to (see [`LiveRefresh`]).
     fn maybe_refresh(&mut self) {
         let req = match &self.phase {
             Phase::Hinting(s) => {
@@ -1215,7 +1183,7 @@ impl Engine {
         }
     }
 
-    /// A background re-scan finished: replace the labels only if the menu
+    /// A background re-scan finished: replace the labels only if the flyout
     /// content changed and the user has not started typing a label.
     fn on_refresh_done(&mut self, result: ScanResult) {
         let mut menu_closed = false;
@@ -1231,7 +1199,7 @@ impl Engine {
                 if items.is_empty() {
                     live.failed(now_ms);
                 } else if live.finished(fingerprint_of(&items), now_ms) {
-                    let fresh: Vec<isize> = taskbar::start_surfaces()
+                    let fresh: Vec<isize> = taskbar::search_surfaces()
                         .into_iter()
                         .map(|h| h.0 as isize)
                         .collect();
@@ -1241,8 +1209,7 @@ impl Engine {
                     } else if hints.len() == items.len() {
                         match Overlay::show(labels_of(&items, &hints), &s.appearance) {
                             Ok(o) => {
-                                log::debug!("start menu changed: {} labels", items.len());
-                                crate::diag!("live refresh: menu changed, {} labels", items.len());
+                                log::debug!("search flyout changed: {} labels", items.len());
                                 s.overlay = o; // the old overlay is dropped after the new one is up
                                 s.items = items;
                                 s.hints = hints;
@@ -1260,7 +1227,6 @@ impl Engine {
     }
 
     fn end_session(&mut self) {
-        crate::diag!("end_session");
         // Dropping the session removes the overlay and the keyboard hook.
         let old = std::mem::replace(&mut self.phase, Phase::Idle);
         if let Phase::Hinting(s) = old {
@@ -1321,14 +1287,8 @@ impl Engine {
 
         let item = items.swap_remove(index);
         drop(items);
-        crate::diag!(
-            "activate request: source={:?} role={:?} strategy={} ctrl_type={} class={} caps=[invoke={} toggle={} select={} expand={} legacy={} focus={}] context_menu={context_menu}",
-            item.source, item.info.role, item.origin.strategy, item.origin.control_type, item.origin.class,
-            item.caps.invoke, item.caps.toggle, item.caps.selection_item, item.caps.expand_collapse,
-            item.caps.legacy_default_action, item.caps.focusable
-        );
         let taskbar_item = item.source == Source::Taskbar;
-        let from_start = !surfaces.is_empty();
+        let from_search = !surfaces.is_empty();
         let name = if item.info.name.is_empty() {
             format!("{:?}", item.info.role)
         } else {
@@ -1346,12 +1306,10 @@ impl Engine {
             }
             let event = match uia::activate(&item.0, synthetic, context_menu) {
                 Ok(method) => {
-                    crate::diag!("activated via {method}");
                     log::info!("activated '{name}' via {method}");
                     Event::Activated { name, method }
                 }
                 Err(reason) => {
-                    crate::diag!("activation FAILED: {reason}");
                     log::warn!("could not activate '{name}': {reason}");
                     Event::ActivationFailed { name, reason }
                 }
@@ -1366,8 +1324,8 @@ impl Engine {
                         ORIGIN_OTHER
                     } else if taskbar_item {
                         ORIGIN_TASKBAR
-                    } else if from_start {
-                        ORIGIN_START
+                    } else if from_search {
+                        ORIGIN_SEARCH
                     } else {
                         ORIGIN_OTHER
                     };
@@ -1378,10 +1336,10 @@ impl Engine {
     }
 
     fn on_activated(&mut self, origin: usize) {
-        // Taskbar items open flyouts (Start, hidden icons…); items of the Start
-        // menu itself can expand a folder or open the power menu. In both cases
-        // the user keeps navigating by keyboard without pressing a shortcut.
-        if matches!(origin, ORIGIN_TASKBAR | ORIGIN_START) && self.config.taskbar_follow_up {
+        // Taskbar items open flyouts (hidden icons, quick settings, Search…);
+        // items of the Search flyout can open further panes. In both cases the
+        // user keeps navigating by keyboard without pressing a shortcut.
+        if matches!(origin, ORIGIN_TASKBAR | ORIGIN_SEARCH) && self.config.taskbar_follow_up {
             self.follow_up_state = FollowUp::new();
             self.schedule_follow_up();
         }
@@ -1401,10 +1359,14 @@ impl Engine {
         }
     }
 
-    /// After a taskbar item (or a Start-menu item) opened a shell flyout (Start,
-    /// hidden icons, quick settings, calendar…), label that flyout without
-    /// another shortcut. The flyout may be slow to appear and to fill its
-    /// accessibility tree, so this looks again a few times (see [`FollowUp`]).
+    /// After a taskbar item (or a Search item) opened a shell flyout (hidden
+    /// icons, quick settings, calendar…), label that flyout without another
+    /// shortcut. The flyout may be slow to appear and to fill its accessibility
+    /// tree, so this looks again a few times (see [`FollowUp`]).
+    ///
+    /// When the item was the Start button, the Start menu takes the focus and
+    /// the follow-up ends there: the user continues with the native keyboard
+    /// navigation of Windows and Caxi does not interfere.
     fn follow_up(&mut self) {
         if !self.config.enabled {
             return;
@@ -1413,7 +1375,12 @@ impl Engine {
             return; // the user is already in hint mode: nothing to follow
         }
         let fg = unsafe { GetForegroundWindow() };
-        let flyout_open = !taskbar::start_surfaces().is_empty() || !taskbar::flyouts().is_empty();
+        if taskbar::is_start_menu(fg) {
+            self.follow_up_at = None;
+            self.scan_is_follow_up = false;
+            return;
+        }
+        let flyout_open = !taskbar::search_surfaces().is_empty() || !taskbar::flyouts().is_empty();
         let fg_is_taskbar = !fg.is_invalid() && taskbar::is_taskbar_class(&process::class_name(fg));
         let fg_is_flyout = !fg.is_invalid() && !fg_is_taskbar && taskbar::is_shell_window(fg);
         if flyout_open || fg_is_flyout {
@@ -1461,12 +1428,11 @@ impl Engine {
             Phase::Hinting(s) => {
                 let live = s.live.is_some();
                 let (moved, menu_closed) = if live {
-                    // A live (Start / Search) session follows the menu, not the
+                    // A live (Search) session follows the flyout, not the
                     // focus: pop-ups and the taskbar take the focus without the
-                    // menu closing, and the focus is briefly "nobody" while it
-                    // opens or closes. A closed menu stays alive but cloaked,
-                    // and Start may give way to Search (another window), so
-                    // "closed" means no menu surface is on screen at all.
+                    // flyout closing, and the focus is briefly "nobody" while it
+                    // opens or closes. A closed flyout stays alive but cloaked,
+                    // so "closed" means no Search window is on screen at all.
                     let snap = taskbar::snapshot();
                     (
                         focus_left_menu(&snap.foreground, Some(s.target.0 as isize), &s.surfaces),
@@ -1476,7 +1442,7 @@ impl Engine {
                     (unsafe { GetForegroundWindow() } != s.target, false)
                 };
                 if live {
-                    // Start and Search are re-asserted by the shell; keep the labels above.
+                    // Search is re-asserted by the shell; keep the labels above.
                     s.overlay.raise();
                 }
                 // Safety nets: the hook swallows keys, so never stay active if the user
@@ -1486,11 +1452,6 @@ impl Engine {
                     || s.last_input.elapsed() > IDLE_TIMEOUT
                     || s.started.elapsed() > Duration::from_secs(90)
                 {
-                    crate::diag!(
-                        "session ends: moved={moved} menu_closed={menu_closed} idle={} too_long={}",
-                        s.last_input.elapsed() > IDLE_TIMEOUT,
-                        s.started.elapsed() > Duration::from_secs(90)
-                    );
                     self.end_session();
                 }
             }
@@ -1553,6 +1514,12 @@ impl Engine {
         if fg.is_invalid() {
             return;
         }
+        // Scroll mode swallows keys: never inside the Start menu, whose keyboard
+        // navigation belongs to Windows.
+        if taskbar::is_start_menu(fg) {
+            log::debug!("the Start menu has the focus; scroll mode stays off");
+            return;
+        }
         self.refresh_fg(fg);
         if !self.fg.resolved.enabled {
             return;
@@ -1572,7 +1539,7 @@ impl Engine {
             }
         };
         let area = uia::window_area(fg);
-        let shell_target = taskbar::is_start_surface(fg);
+        let search_target = taskbar::is_search_surface(fg);
         self.scroll_seq += 1;
         let now = Instant::now();
         let mut session = Box::new(ScrollSession {
@@ -1585,7 +1552,7 @@ impl Engine {
             indicator: None, // created on first use, see `render_indicator`
             text: (String::new(), false),
             indicator_failed: false,
-            shell_target,
+            search_target,
             hwnd: fg.0 as isize,
             area,
             element: None,
@@ -1822,9 +1789,9 @@ impl Engine {
             return;
         }
         let point = point_of(&s.area);
-        // The Start menu draws with CoreWindow / XAML, which does not act on a
+        // The Search flyout draws with CoreWindow / XAML, which does not act on a
         // wheel message posted to its window: use real wheel input there.
-        let delivery = match (s.settings.delivery, s.shell_target) {
+        let delivery = match (s.settings.delivery, s.search_target) {
             (ScrollDelivery::WheelMessage, true) => ScrollDelivery::WheelInput,
             (d, _) => d,
         };
@@ -1984,7 +1951,6 @@ fn labels_of(items: &[Scanned], hints: &HintSet) -> Vec<(Rect, String)> {
 
 /// Runs on a worker thread: reads the site (browsers) and scans every source.
 fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
-    let t0 = Instant::now();
     let target = HWND(req.target as *mut _);
     let site = if req.need_site {
         uia::read_address(automation, target).and_then(|t| SiteInfo::from_address(&t))
@@ -2002,31 +1968,26 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
             } else {
                 max
             };
-            // Is the Start menu / Search open? Decided by what is on screen,
-            // not by which window has the focus.
-            let mut surfaces = taskbar::start_surfaces();
-            if surfaces.is_empty() && taskbar::is_start_surface(target) {
-                surfaces.push(target); // the focus window is a menu host window
+            // Is the Search flyout open? Decided by what is on screen, not by
+            // which window has the focus.
+            let mut surfaces = taskbar::search_surfaces();
+            if surfaces.is_empty() && taskbar::is_search_surface(target) {
+                surfaces.push(target); // the focus window is a Search host window
             }
             if surfaces.is_empty() {
                 let r = uia::scan(automation, target, Source::Window, cap)
                     .map_err(|e| e.to_string())?;
                 items = r;
             } else {
-                // The menu is built on demand: look again while it has hardly any content.
+                // The flyout is built on demand: look again while it has hardly any content.
                 let mut settle = Settle::new();
                 loop {
                     items.clear();
-                    scan_start_surfaces(automation, &surfaces, HWND::default(), cap, &mut items);
+                    scan_search_surfaces(automation, &surfaces, HWND::default(), cap, &mut items);
                     match (req.reveal, settle.next_delay_ms(items.len())) {
                         (true, Some(ms)) => {
-                            crate::diag!(
-                                "surface has {} item(s): looking again in {ms} ms (attempt {})",
-                                items.len(),
-                                settle.attempts()
-                            );
                             thread::sleep(Duration::from_millis(ms));
-                            let again = taskbar::start_surfaces();
+                            let again = taskbar::search_surfaces();
                             if again.is_empty() {
                                 break; // closed meanwhile
                             }
@@ -2046,23 +2007,23 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
             if bars.is_empty() {
                 return Err("a barra de tarefas não foi encontrada".into());
             }
-            // With the Start menu open the taskbar is already on screen, and the
-            // Win+T used to reveal it would only disturb the menu.
-            let surfaces = taskbar::start_surfaces();
-            let start_open = !surfaces.is_empty();
-            if req.reveal && !start_open {
+            // With the Search flyout open the taskbar is already on screen, and
+            // the Win+T used to reveal it would only disturb the flyout.
+            let surfaces = taskbar::search_surfaces();
+            let search_open = !surfaces.is_empty();
+            if req.reveal && !search_open {
                 revealed_from = taskbar::reveal_if_hidden(bars[0]).map(|h| h.0 as isize);
             }
-            // Flyouts (hidden icons, Start…) first: they cover the taskbar's neighbourhood.
-            // The Start menu is looked up by its windows, not by the focus: right
-            // after the click on its button the focus is often still on the taskbar.
+            // Flyouts (hidden icons, Search…) first: they cover the taskbar's neighbourhood.
+            // Search is looked up by its windows, not by the focus: right after
+            // the click on its button the focus is often still on the taskbar.
             let fg = unsafe { GetForegroundWindow() };
             let before = items.len();
-            scan_start_surfaces(automation, &surfaces, HWND::default(), max / 2, &mut items);
+            scan_search_surfaces(automation, &surfaces, HWND::default(), max / 2, &mut items);
             if !fg.is_invalid()
                 && taskbar::is_shell_window(fg)
                 && !taskbar::is_taskbar_class(&process::class_name(fg))
-                && !taskbar::is_start_surface(fg)
+                && !taskbar::is_search_surface(fg)
             {
                 let room = (max / 2).saturating_sub(items.len() - before);
                 if let Ok(v) = uia::scan(automation, fg, Source::Shell, room) {
@@ -2072,14 +2033,6 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
             scan_taskbars(automation, HWND::default(), max - items.len(), &mut items);
         }
     }
-    crate::diag!(
-        "scan_job done: items={} (shell={}, taskbar={}, window={}) total_ms={}",
-        items.len(),
-        items.iter().filter(|i| i.source == Source::Shell).count(),
-        items.iter().filter(|i| i.source == Source::Taskbar).count(),
-        items.iter().filter(|i| i.source == Source::Window).count(),
-        t0.elapsed().as_millis()
-    );
     Ok(ScanOutput {
         request: *req,
         items,
@@ -2088,9 +2041,9 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
     })
 }
 
-/// Appends the elements of the given Start-menu / search windows (except
-/// `skip`), at most `room` in total.
-fn scan_start_surfaces(
+/// Appends the elements of the given Search flyout windows (except `skip`), at
+/// most `room` in total.
+fn scan_search_surfaces(
     automation: &IUIAutomation,
     surfaces: &[HWND],
     skip: HWND,
@@ -2105,47 +2058,14 @@ fn scan_start_surfaces(
         if w == skip {
             continue;
         }
-        crate::diag!("scanning surface: {}", taskbar::describe(w));
         match uia::scan_surface(automation, w, left) {
             Ok(v) => {
                 left = left.saturating_sub(v.len());
                 out.extend(v);
             }
-            Err(e) => {
-                crate::diag!("start menu scan failed: {e}");
-                log::debug!("start menu scan failed: {e}");
-            }
+            Err(e) => log::debug!("search flyout scan failed: {e}"),
         }
     }
-}
-
-/// Diagnostic: one line per label, saying where the element came from and
-/// whether it lies on the menu. (No names: see `diag`.)
-fn log_labels(items: &[Scanned], hints: &HintSet, surfaces: &[HWND]) {
-    let rects: Vec<Rect> = surfaces.iter().map(|&h| taskbar::rect_of(h)).collect();
-    for (i, it) in items.iter().enumerate() {
-        let r = it.info.rect;
-        let inside = rects.iter().any(|s| s.intersect(&r).is_some());
-        crate::diag!(
-            "label {} idx={i} source={:?} strategy={} scan_hwnd=0x{:X} role={:?} ctrl_type={} class={} rect=({},{},{},{}) overlaps_menu={inside}",
-            hints.label(i).to_uppercase(),
-            it.source,
-            it.origin.strategy,
-            it.origin.hwnd,
-            it.info.role,
-            it.origin.control_type,
-            it.origin.class,
-            r.left, r.top, r.right, r.bottom
-        );
-    }
-    crate::diag!(
-        "labels: {} total, {} overlapping the menu",
-        items.len(),
-        items
-            .iter()
-            .filter(|it| rects.iter().any(|s| s.intersect(&it.info.rect).is_some()))
-            .count()
-    );
 }
 
 /// Appends the elements of every taskbar and taskbar flyout (except `skip`).

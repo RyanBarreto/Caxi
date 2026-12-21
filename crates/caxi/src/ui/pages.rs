@@ -217,17 +217,11 @@ impl CaxiApp {
             &mut self.draft.include_taskbar,
             "Incluir a barra de tarefas nas etiquetas da janela ativa",
         );
-        ui.checkbox(&mut self.draft.taskbar_follow_up, "Etiquetar automaticamente o menu aberto (Iniciar, ícones ocultos, configurações rápidas…)");
-        hint(ui, "O atalho exclusivo da barra de tarefas (Atalhos) funciona com qualquer programa em primeiro plano e mostra o Menu Iniciar, a pesquisa, apps fixados e abertos, ícones da bandeja, relógio, configurações rápidas, notificações e Visão de tarefas.");
+        ui.checkbox(&mut self.draft.taskbar_follow_up, "Etiquetar automaticamente o menu aberto (ícones ocultos, configurações rápidas, pesquisa…)");
+        hint(ui, "O atalho exclusivo da barra de tarefas (Atalhos) funciona com qualquer programa em primeiro plano e mostra o botão Iniciar, a pesquisa, apps fixados e abertos, ícones da bandeja, relógio, configurações rápidas, notificações e Visão de tarefas.");
+        hint(ui, "O Caxi não etiqueta o Menu Iniciar: depois de abri-lo (inclusive pelo botão Iniciar etiquetado), use a navegação nativa do Windows pelo teclado.");
         hint(ui, "Barra com ocultação automática: o Caxi a revela com Win+T e devolve o foco ao cancelar. Há uma barra por monitor quando o Windows está configurado assim; todas são etiquetadas.");
         hint(ui, "Dica: mantenha Shift pressionado ao completar uma etiqueta para clicar com o botão direito (por exemplo, no menu de contexto de um ícone da bandeja).");
-
-        section(ui, "Diagnóstico");
-        ui.checkbox(
-            &mut self.draft.diagnostics,
-            "Registrar diagnóstico do menu Iniciar e da Pesquisa (caxi-diagnostico.log)",
-        );
-        hint(ui, "Desligado por padrão. O arquivo fica na mesma pasta da configuração (%APPDATA%\\Caxi) e não contém textos digitados, pesquisas, títulos de janelas nem nomes de itens. Também pode ser ligado com o argumento --diagnostico, a variável CAXI_DIAG=1 ou um arquivo vazio chamado caxi-diagnostico.on nessa pasta.");
 
         section(ui, "Compatibilidade");
         ui.checkbox(
