@@ -165,14 +165,18 @@ kind the most specific active profile wins (more label/path specificity).
 
 `taskbar` finds `Shell_TrayWnd` / `Shell_SecondaryTrayWnd` (one per monitor) and
 the hidden-icon flyouts (`NotifyIconOverflowWindow`,
-`TopLevelWindowForOverflowXamlIsland`) by class; Start, Search, quick settings,
+`TopLevelWindowForOverflowXamlIsland`) by class; Search, quick settings,
 calendar and notification centre are windows of shell hosts and are scanned when
-in front (`is_shell_window`). No coordinates are hard-coded: rectangles come from
+in front (`is_shell_window`). The Start menu is deliberately not one of them: the
+taskbar's Start button is labelled and can be activated, but once the menu is open
+Caxi neither scans it, follows it nor scrolls it (`core::shell::is_start_menu_exe`),
+so the native keyboard navigation of Windows is left alone. No coordinates are hard-coded: rectangles come from
 UI Automation in physical pixels, so DPI and monitor layout do not matter. With
 auto-hide on and the bar hidden, a worker waits for the shortcut's modifiers to
 be released, sends `Win+T`, waits for the bar to slide in and gives the focus
 back if hints are cancelled. After a taskbar item is activated, a ~350 ms
-follow-up scan labels the flyout it opened.
+follow-up scan labels the flyout it opened (not the Start menu: it ends as soon as
+the Start menu has the focus).
 
 ## Scroll mode
 
