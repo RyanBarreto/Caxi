@@ -72,7 +72,7 @@ to Windows.
 
 ## J. Icon
 - [ ] `caxi.exe` shows the pineapple/knife icon in Explorer (all view sizes), the window title bar, the taskbar, Alt+Tab and the tray; tray icon turns grey when disabled; background is transparent (no white square).
-- [ ] Properties > Details shows product name **Caxi** and version 2.0.3.
+- [ ] Properties > Details shows product name **Caxi**, description *Keyboard Navigation Tool for Windows* and version 2.0.4.
 
 ## K. Appearance
 - [ ] Background 0 %, text 100 %: the content behind a label is visible through it and the letters stay readable (use **Testar na tela** over a busy window).
@@ -145,3 +145,43 @@ navigation of it must keep working untouched.
   their flyout automatically after being activated.
 - [ ] A `config.toml` written by 2.0.2 (with `diagnostics = true`) opens without a
   warning, and the settings page no longer has a "Diagnóstico" section.
+
+## S. Caxi 2.0.4 (typing protection, second audit) — **to be run on real Windows**
+
+Automated tests cover the decision logic only; none of these has been run yet.
+- [ ] Notepad open, text cursor in it. Press **Ctrl+Alt+S** and immediately type `hjkl123n` fast: every character appears in Notepad; the indicator reads *em pausa*.
+- [ ] Same, but with the cursor on a web page (not in a field): after a moment `J`/`K` scroll and are not typed.
+- [ ] Click into the browser address bar, type `jkjk` right away (within half a second): note whether a character is lost (known limitation, up to ~0.5 s).
+- [ ] An application that exposes no accessibility tree (or Narrator/UIA blocked): with *Pausar ao digitar* on, `J`/`K` are typed instead of scrolling and the indicator says *campo de texto não identificado*. Turn the option off: scrolling works there.
+- [ ] While scroll mode is active, open Aparência/Rolagem, turn *Pausar ao digitar* off, **Aplicar**: scrolling resumes at once in a text-free area; turn it on again: typing in a field is protected within ~1 s.
+- [ ] While scroll mode is active, change the key bound to *rolar para baixo* (e.g. `J` to `S`), **Aplicar**: `S` scrolls, `J` is typed normally.
+- [ ] While scroll mode is active in `notepad.exe`, create a profile for it with *Caxi neste contexto: desativado*, **Aplicar**: scroll mode ends and `J` is typed.
+- [ ] While scroll mode is active, press **Alterar…** for a shortcut: scroll mode ends and the capture works.
+- [ ] Leave scroll mode on for 5 minutes with continuous use: it never times out (by design).
+- [ ] Hint mode: wait 20 s without typing: it ends and typing is normal again.
+- [ ] After every case above, type normally in Notepad: no key is lost or stuck (repeat with a key held while the mode ends).
+- [ ] Hold **J** (scrolling), then click into a text field: scrolling stops, no letter stays stuck, later `j` characters are typed.
+
+## T. Caxi 2.0.4 (release candidate review) — **to be run on real Windows**
+
+- [ ] In a web page, start scroll mode, hold **J**, then press and release **Shift** while still holding: after releasing J, scrolling stops and no `j` stays repeating.
+- [ ] In Notepad with scroll mode on (paused), hold **J**, click outside the field while holding, release: the repetition stops at release, nothing stays stuck.
+- [ ] Hold a letter in Notepad, press Ctrl+Alt+S while holding, release: the letter stops repeating.
+- [ ] With *delivery = wheel input*, scroll and Tab/click into a field while holding: the pointer returns.
+- [ ] **Microsoft Word** (and WordPad, if present): with scroll mode on and the cursor in the text, `hjkl` is typed.
+- [ ] A PDF in Edge and in your PDF reader: note whether scroll mode works or says *campo de texto não identificado*.
+- [ ] Windows Terminal: note whether `j`/`k` are typed or consumed (known limitation).
+- [ ] Turn *exit on window switch* off, disable Caxi for `notepad.exe`, start scroll mode elsewhere and switch to Notepad: the mode ends.
+- [ ] Open the tray menu for more than 5 s during scroll mode, close it: typing is normal and nothing keeps scrolling.
+- [ ] Press **Win+L** while holding **J**, unlock: `j` types normally and nothing keeps scrolling.
+- [ ] Windows 10 x64 and Windows 11 x64: sections R, S and T on each.
+
+## R. Caxi 2.0.4 (security and trust)
+
+- [ ] Properties > Details: Product name Caxi, File description *Keyboard Navigation Tool for Windows*, File and Product version 2.0.4, Original filename caxi.exe, Copyright line present; the icon is the same as before.
+- [ ] Double-click starts Caxi **without** a UAC prompt (the manifest requests normal privileges). In Task Manager > Details, "Elevated" is *No*.
+- [ ] Hint mode, scroll mode, taskbar labels, profiles and *Start with Windows* behave as in 2.0.3.
+- [ ] Activate an element with a long, recognisable name, then open `%APPDATA%\Caxi\caxi.log`: the line says "activated an element via ..." and the name does **not** appear.
+- [ ] *Abrir a pasta* (Advanced page) opens Explorer on `%APPDATA%\Caxi`.
+- [ ] On a clean Windows install (or VM) without the Visual C++ Redistributable, the release `.exe` starts (static CRT).
+- [ ] `Get-FileHash` of the release `.exe` equals its line in `SHA256SUMS.txt`; `gh attestation verify` succeeds.

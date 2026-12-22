@@ -146,7 +146,8 @@ impl Config {
             Err(e) => {
                 backup_bad_file(path, &mut warnings);
                 warnings.push(format!(
-                    "config file is not valid TOML ({e}); using defaults"
+                    "config file is not valid TOML ({}); using defaults",
+                    e.message() // the full error quotes lines of the file (site addresses)
                 ));
                 (Config::default(), true)
             }
@@ -165,7 +166,8 @@ impl Config {
                         Err(strict_err) => {
                             backup_bad_file(path, &mut warnings);
                             warnings.push(format!(
-                                "config file had errors ({strict_err}); salvaging valid fields"
+                                "config file had errors ({}); salvaging valid fields",
+                                strict_err.message()
                             ));
                             (salvage(&table, &mut warnings), true)
                         }
@@ -483,6 +485,21 @@ mod tests {
         assert_eq!(loaded.config.global.alphabet, "asdfghjkl");
         assert_eq!(loaded.config.global.hint_hotkey, Hotkey::DEFAULT);
         assert!(!loaded.config.enabled, "valid fields survive");
+    }
+
+    #[test]
+    fn warnings_do_not_quote_the_config_file() {
+        let dir = std::env::temp_dir().join(format!("caxi-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "version = 2\nurl = \"private.example/secret\n").unwrap();
+        let loaded = Config::load_with_migration(&path, None);
+        assert!(!loaded.warnings.is_empty());
+        assert!(loaded
+            .warnings
+            .iter()
+            .all(|w| !w.contains("private.example")));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

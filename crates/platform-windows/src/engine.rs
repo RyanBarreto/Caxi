@@ -21,9 +21,9 @@ use std::time::{Duration, Instant};
 
 use caxi_core::shell::{focus_left_menu, FollowUp, LiveRefresh, Settle};
 use caxi_core::{
-    dedupe_near, fingerprint, indicator_key, is_browser, Appearance, Config, Element, HintSet,
-    Hotkey, IndicatorState, IndicatorTimer, MatchState, Rect, Resolved, ScrollAction,
-    ScrollDelivery, ScrollSettings, Scroller, Settings, SiteInfo,
+    dedupe_near, fingerprint, indicator_key, is_browser, Appearance, Config, Element, FocusKind,
+    HintSet, Hotkey, IndicatorState, IndicatorTimer, MatchState, PauseReason, Rect, Resolved,
+    ScrollAction, ScrollDelivery, ScrollSettings, Scroller, Settings, SiteInfo, TypingGuard,
 };
 use windows::core::HRESULT;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -38,7 +38,8 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use crate::foreground::{ForegroundWatcher, WM_APP_FOREGROUND};
 use crate::gdi::work_area_at;
 use crate::keyhook::{
-    set_scroll_passthrough, KeyHook, WM_APP_HINT_CANCEL, WM_APP_HINT_KEY, WM_APP_SCROLL_KEY,
+    heartbeat, set_scroll_passthrough, update_scroll_bindings, KeyHook, WM_APP_HINT_CANCEL,
+    WM_APP_HINT_KEY, WM_APP_SCROLL_KEY,
 };
 use crate::keymap::{hint_char, modifier_flags, vk_code, VK_BACK, VK_ESCAPE};
 use crate::overlay::Overlay;
@@ -61,6 +62,8 @@ const FORCE_EXIT_AFTER: Duration = Duration::from_secs(3);
 const PROBE_EVERY: Duration = Duration::from_millis(500);
 const RETARGET_AFTER_IDLE: Duration = Duration::from_secs(2);
 const PREVIEW_FOR: Duration = Duration::from_secs(4);
+/// A probe still running after this long is abandoned and a new one may start.
+const PROBE_ABANDON_AFTER: Duration = Duration::from_secs(5);
 /// Labels reserved for the taskbar when it is included with a window scan.
 const TASKBAR_RESERVE: usize = 60;
 
@@ -290,13 +293,15 @@ enum ProbeKind {
 }
 
 enum ProbeOutput {
+    /// Early answer of the first probe: only what the keyboard focus is, so
+    /// typing is protected before the slower site and area lookups finish.
+    Focus(FocusKind),
     Context {
         site: Option<SiteInfo>,
         target: ScrollTarget,
-        text_input: bool,
     },
     Poll {
-        text_input: bool,
+        focus: FocusKind,
         target: Option<ScrollTarget>,
     },
     Areas(Vec<ScrollTarget>),
@@ -304,6 +309,10 @@ enum ProbeOutput {
 
 struct Probe {
     session: u64,
+    /// Which probe of the session sent this (an abandoned one is ignored).
+    seq: u64,
+    /// The last message of its probe: the probe is no longer in flight.
+    done: bool,
     out: ProbeOutput,
 }
 
@@ -363,7 +372,14 @@ struct ScrollSession {
     last_key: Instant,
     last_probe: Instant,
     probe_inflight: bool,
-    paused_for_typing: bool,
+    /// Sequence number of the latest probe launched.
+    probe_seq: u64,
+    /// What is known about the focus; decides whether scroll keys pass through.
+    guard: TypingGuard,
+    /// Why scroll keys currently pass through (`None` = they are consumed).
+    paused: Option<PauseReason>,
+    /// Site found for the window being scrolled (for profile re-resolution).
+    site: Option<SiteInfo>,
     want_areas: bool,
     /// When the indicator is shown, fading and hidden.
     timer: IndicatorTimer,
@@ -629,6 +645,10 @@ impl Engine {
                 Command::SetEnabled(b) => self.set_enabled(b),
                 Command::ApplyConfig(c) => self.apply_config(*c),
                 Command::SuspendHotkeys => {
+                    // The settings window is capturing a shortcut: no hook may
+                    // be swallowing keys meanwhile.
+                    self.end_session();
+                    self.end_scroll();
                     self.suspended = true;
                     self.sync_hotkeys();
                 }
@@ -651,12 +671,21 @@ impl Engine {
         self.recompute_fg();
         self.sync_hotkeys();
         self.refresh_tray();
-        if let Some(s) = &mut self.scroll {
-            let settings = self.fg.resolved.settings.scroll.clone();
-            s.scroller.reconfigure(settings.clone());
-            let now_ms = s.started.elapsed().as_millis() as u64;
-            s.timer.reconfigure(&settings, now_ms);
-            s.settings = settings;
+        // A profile may now switch Caxi off for the window in front: a running
+        // mode must not keep swallowing keys there.
+        if !self.fg.resolved.enabled && !self.config.has_site_profiles() {
+            self.end_session();
+            self.end_scroll();
+        }
+        if let Some(mut s) = self.scroll.take() {
+            let resolved = self.config.resolve(&self.fg.process, s.site.as_ref());
+            if resolved.enabled {
+                self.retune_scroll(&mut s, resolved.settings.scroll);
+                self.scroll = Some(s);
+            } else {
+                self.scroll = Some(s);
+                self.end_scroll();
+            }
         }
         // New indicator options take effect at once (shown, hidden or re-timed).
         self.update_indicator();
@@ -715,6 +744,12 @@ impl Engine {
         self.sync_hotkeys();
         let info = self.context_info(&self.fg.resolved.clone(), None);
         self.emit(Event::Context(info));
+        // With "exit on window switch" off, the mode must still not keep
+        // taking keys in an application where Caxi is disabled.
+        let site_may_enable = self.config.has_site_profiles() && is_browser(&self.fg.process.exe);
+        if !self.fg.resolved.enabled && !site_may_enable {
+            self.end_scroll();
+        }
         if let Some(s) = &self.scroll {
             if s.settings.exit_on_focus_change && s.hwnd != self.fg.hwnd {
                 self.end_scroll();
@@ -1238,6 +1273,7 @@ impl Engine {
     }
 
     fn on_hint_key(&mut self, vk: u32) {
+        heartbeat();
         let Phase::Hinting(session) = &mut self.phase else {
             return;
         };
@@ -1306,11 +1342,13 @@ impl Engine {
             }
             let event = match uia::activate(&item.0, synthetic, context_menu) {
                 Ok(method) => {
-                    log::info!("activated '{name}' via {method}");
+                    // Privacy: the element's name (a file name, a message
+                    // subject...) is never written to the log file.
+                    log::info!("activated an element via {method}");
                     Event::Activated { name, method }
                 }
                 Err(reason) => {
-                    log::warn!("could not activate '{name}': {reason}");
+                    log::warn!("could not activate an element: {reason}");
                     Event::ActivationFailed { name, reason }
                 }
             };
@@ -1400,6 +1438,7 @@ impl Engine {
 
     /// Returns true if the engine should stop (forced quit).
     fn on_tick(&mut self) -> bool {
+        heartbeat(); // tells the keyboard hook that this thread is alive
         if let Some(deadline) = self.quit_deadline {
             if Instant::now() >= deadline {
                 return true;
@@ -1531,7 +1570,11 @@ impl Engine {
             .into_iter()
             .map(|(k, a)| (vk_code(k), a))
             .collect();
-        let hook = match KeyHook::install_scroll(&bindings) {
+        // With the text-field protection on, the hook starts in pass-through:
+        // the keyboard focus is only learned asynchronously, and until then
+        // Caxi must not take keys the user may be typing.
+        let guard = TypingGuard::new(settings.pass_through_in_text_fields);
+        let hook = match KeyHook::install_scroll(&bindings, guard.enabled()) {
             Ok(h) => h,
             Err(e) => {
                 log::error!("scroll hook failed: {e}");
@@ -1564,7 +1607,10 @@ impl Engine {
             last_key: now,
             last_probe: now,
             probe_inflight: false,
-            paused_for_typing: false,
+            probe_seq: 0,
+            paused: guard.pause_reason(0),
+            guard,
+            site: None,
             want_areas: false,
         });
         let need_site = self.config.has_site_profiles() && is_browser(&self.fg.process.exe);
@@ -1591,11 +1637,19 @@ impl Engine {
         let Some(automation) = self.automation.clone() else {
             return;
         };
-        if s.probe_inflight {
+        // A probe that never answered (a hung application) is abandoned after a
+        // while so that the focus can be checked again.
+        if s.probe_inflight && s.last_probe.elapsed() < PROBE_ABANDON_AFTER {
             return;
         }
         s.probe_inflight = true;
+        s.probe_seq += 1;
         s.last_probe = Instant::now();
+        if !matches!(kind, ProbeKind::Areas) {
+            let now_ms = s.started.elapsed().as_millis() as u64;
+            s.guard.probe_started(now_ms);
+        }
+        let seq = s.probe_seq;
         let (tx, tid, session, hwnd) = (self.probe_tx.clone(), self.thread_id, s.id, s.hwnd);
         let automation = SendBox(automation);
         thread::spawn(move || {
@@ -1605,23 +1659,34 @@ impl Engine {
             }
             let a = &automation.0;
             let h = HWND(hwnd as *mut _);
-            let out = match kind {
-                ProbeKind::Initial { need_site } => ProbeOutput::Context {
-                    site: need_site
-                        .then(|| uia::read_address(a, h).and_then(|t| SiteInfo::from_address(&t)))
-                        .flatten(),
-                    target: uia::default_scroll_target(a, h),
-                    text_input: uia::focus_is_text_input(a),
-                },
-                ProbeKind::Poll { retarget } => ProbeOutput::Poll {
-                    text_input: uia::focus_is_text_input(a),
-                    target: retarget.then(|| uia::default_scroll_target(a, h)),
-                },
-                ProbeKind::Areas => ProbeOutput::Areas(uia::list_scroll_areas(a, h)),
+            let send = |done: bool, out: ProbeOutput| {
+                let _ = tx.send(SendBox(Probe {
+                    session,
+                    seq,
+                    done,
+                    out,
+                }));
+                unsafe {
+                    let _ = PostThreadMessageW(tid, WM_APP_PROBE_DONE, WPARAM(0), LPARAM(0));
+                }
             };
-            let _ = tx.send(SendBox(Probe { session, out }));
-            unsafe {
-                let _ = PostThreadMessageW(tid, WM_APP_PROBE_DONE, WPARAM(0), LPARAM(0));
+            match kind {
+                ProbeKind::Initial { need_site } => {
+                    // The focus first and on its own: the site lookup can take
+                    // a while and must not delay the typing protection.
+                    send(false, ProbeOutput::Focus(uia::focus_kind(a)));
+                    let site = need_site
+                        .then(|| uia::read_address(a, h).and_then(|t| SiteInfo::from_address(&t)))
+                        .flatten();
+                    let target = uia::default_scroll_target(a, h);
+                    send(true, ProbeOutput::Context { site, target });
+                }
+                ProbeKind::Poll { retarget } => {
+                    let focus = uia::focus_kind(a);
+                    let target = retarget.then(|| uia::default_scroll_target(a, h));
+                    send(true, ProbeOutput::Poll { focus, target });
+                }
+                ProbeKind::Areas => send(true, ProbeOutput::Areas(uia::list_scroll_areas(a, h))),
             }
         });
     }
@@ -1631,27 +1696,31 @@ impl Engine {
             let Some(mut s) = self.scroll.take() else {
                 continue;
             };
-            if s.id != probe.session {
+            // Another session, or a probe that was abandoned and replaced.
+            if s.id != probe.session || s.probe_seq != probe.seq {
                 self.scroll = Some(s);
                 continue;
             }
-            s.probe_inflight = false;
-            let mut resolved_site: Option<(Option<SiteInfo>, bool)> = None;
+            if probe.done {
+                s.probe_inflight = false;
+            }
+            let mut resolved_site: Option<Option<SiteInfo>> = None;
+            let now_ms = s.started.elapsed().as_millis() as u64;
             match probe.out {
-                ProbeOutput::Context {
-                    site,
-                    target,
-                    text_input,
-                } => {
-                    self.aim(&mut s, target);
-                    self.set_typing(&mut s, text_input);
-                    resolved_site = Some((site, true));
+                ProbeOutput::Focus(focus) => {
+                    s.guard.probe_finished(focus, now_ms);
+                    self.sync_guard(&mut s);
                 }
-                ProbeOutput::Poll { text_input, target } => {
+                ProbeOutput::Context { site, target } => {
+                    self.aim(&mut s, target);
+                    resolved_site = Some(site);
+                }
+                ProbeOutput::Poll { focus, target } => {
                     if let Some(t) = target {
                         self.aim(&mut s, t);
                     }
-                    self.set_typing(&mut s, text_input);
+                    s.guard.probe_finished(focus, now_ms);
+                    self.sync_guard(&mut s);
                 }
                 ProbeOutput::Areas(list) => {
                     s.areas = list.into_iter().map(SendBox).collect();
@@ -1663,7 +1732,7 @@ impl Engine {
                 }
             }
             self.scroll = Some(s);
-            if let Some((site, _)) = resolved_site {
+            if let Some(site) = resolved_site {
                 self.apply_scroll_site(site);
             }
             self.update_indicator();
@@ -1675,15 +1744,43 @@ impl Engine {
         s.element = t.element.map(SendBox);
     }
 
-    fn set_typing(&self, s: &mut ScrollSession, typing: bool) {
-        let pause = typing && s.settings.pass_through_in_text_fields;
-        if pause != s.paused_for_typing {
-            s.paused_for_typing = pause;
+    /// Brings the keyboard hook in line with what the guard currently says.
+    /// Runs on every answer and on every slow tick, so a stale or missing
+    /// answer turns into pass-through without needing a new probe.
+    fn sync_guard(&self, s: &mut ScrollSession) {
+        let now_ms = s.started.elapsed().as_millis() as u64;
+        let reason = s.guard.pause_reason(now_ms);
+        let was_paused = s.paused.is_some();
+        s.paused = reason;
+        let pause = reason.is_some();
+        if pause != was_paused {
             set_scroll_passthrough(pause);
             if pause {
                 s.scroller.release_all();
+                s.acc = [0.0; 2];
+                s.wheel_input.restore(); // give the mouse pointer back
             }
         }
+    }
+
+    /// Applies new scroll settings to a running session: speeds and timers,
+    /// the keys the hook listens to, and the typing protection.
+    fn retune_scroll(&self, s: &mut ScrollSession, settings: ScrollSettings) {
+        s.scroller.reconfigure(settings.clone());
+        let now_ms = s.started.elapsed().as_millis() as u64;
+        s.timer.reconfigure(&settings, now_ms);
+        if settings.keys != s.settings.keys {
+            let bindings: Vec<(u32, ScrollAction)> = settings
+                .keys
+                .bindings()
+                .into_iter()
+                .map(|(k, a)| (vk_code(k), a))
+                .collect();
+            update_scroll_bindings(&bindings);
+        }
+        s.guard.set_enabled(settings.pass_through_in_text_fields);
+        s.settings = settings;
+        self.sync_guard(s);
     }
 
     /// A site profile was detected: re-resolve and swap the scroll settings.
@@ -1701,13 +1798,12 @@ impl Engine {
             self.end_scroll();
             return;
         }
-        if let Some(s) = &mut self.scroll {
+        if let Some(mut s) = self.scroll.take() {
+            s.site = site;
             if resolved.settings.scroll != s.settings {
-                s.scroller.reconfigure(resolved.settings.scroll.clone());
-                let now_ms = s.started.elapsed().as_millis() as u64;
-                s.timer.reconfigure(&resolved.settings.scroll, now_ms);
-                s.settings = resolved.settings.scroll;
+                self.retune_scroll(&mut s, resolved.settings.scroll);
             }
+            self.scroll = Some(s);
         }
     }
 
@@ -1722,12 +1818,19 @@ impl Engine {
     }
 
     fn on_scroll_key(&mut self, code: usize, down: bool) {
+        heartbeat();
         let Some(action) = ScrollAction::from_code(code) else {
             return;
         };
         let Some(mut s) = self.scroll.take() else {
             return;
         };
+        // Auto-repeat of a key taken before the pause must not restart scrolling
+        // while the user is in a text field.
+        if down && s.paused.is_some() && !matches!(action, ScrollAction::Exit) {
+            self.scroll = Some(s);
+            return;
+        }
         let now_ms = s.started.elapsed().as_millis() as u64;
         match action {
             ScrollAction::Exit if down => {
@@ -1775,6 +1878,7 @@ impl Engine {
     }
 
     fn on_scroll_tick(&mut self) {
+        heartbeat();
         let Some(s) = &mut self.scroll else {
             self.set_scroll_timer(false);
             return;
@@ -1829,6 +1933,8 @@ impl Engine {
         if s.settings.pass_through_in_text_fields && s.last_probe.elapsed() >= PROBE_EVERY {
             self.scroll_probe(&mut s, ProbeKind::Poll { retarget: false });
         }
+        // A missing, hung or too old answer must turn into pass-through.
+        self.sync_guard(&mut s);
         self.scroll = Some(s);
         self.update_indicator();
     }
@@ -1845,8 +1951,12 @@ impl Engine {
         };
         let mult = s.scroller.speed_multiplier();
         let name = caxi_core::scroll::SPEED_NAMES[s.scroller.speed_index()];
-        let (text, dim) = if s.paused_for_typing {
-            ("Rolagem em pausa — digitando".to_string(), true)
+        let (text, dim) = if let Some(reason) = s.paused {
+            let why = match reason {
+                PauseReason::Typing => "digitando",
+                PauseReason::Unidentified => "campo de texto não identificado",
+            };
+            (format!("Rolagem em pausa — {why}"), true)
         } else {
             (
                 format!("Rolagem · {name} · {}×{area_note}", trim_float(mult)),
