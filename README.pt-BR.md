@@ -36,7 +36,7 @@ Você não precisa saber programar nem ter uma conta no GitHub.
 1. Abra a página da [versão mais recente](https://github.com/RyanBarreto/Caxi/releases/latest).
    (Se o GitHub mostrar uma lista de versões, abra a que está no topo: é a mais nova.)
 2. Role a página até a seção **Assets**.
-3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.3.exe`).
+3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.4.exe`).
 4. Salve o executável em uma pasta que você vá manter, como `C:\Ferramentas\Caxi`. Se pretende
    iniciar o Caxi com o Windows, não o deixe em *Downloads* nem na Área de Trabalho, onde
    ele pode ser movido ou apagado.
@@ -54,8 +54,8 @@ diretamente. Você **não** precisa:
 
 O executável ainda não possui assinatura digital, então o Windows SmartScreen pode mostrar
 um aviso ("O Windows protegeu seu computador") na primeira execução. Se você o baixou da
-página de Releases deste repositório e quer continuar, escolha **Mais informações** e depois
-**Executar assim mesmo**.
+página de Releases deste repositório e quer continuar, [confira o SHA-256 do arquivo](#segurança-e-privacidade)
+e depois escolha **Mais informações** e **Executar assim mesmo**.
 
 Arquivos que você encontra em uma versão (Release):
 
@@ -163,7 +163,7 @@ Em **Perfis** você cria, edita, duplica, exclui, importa e exporta perfis. A pr
   os atalhos do perfil do navegador.
 - A leitura do endereço depende de o navegador expor a barra de endereços à acessibilidade;
   sem isso o Caxi usa o perfil do aplicativo. Não há extensão de navegador.
-- A pausa automática da rolagem em campos de texto é verificada a cada ~0,5 s.
+- A pausa automática da rolagem em campos de texto é verificada a cada ~0,5 s. Ao iniciar o modo, e sempre que o Caxi não conseguir identificar o campo em foco, as teclas passam para o aplicativo até haver uma resposta confirmada. Logo depois de você clicar em um campo, ainda pode haver até ~0,5 s em que uma tecla do modo é consumida.
 - A prévia dentro da janela usa a fonte do egui (cores e opacidades exatas, glifos
   ligeiramente diferentes); *Testar na tela* mostra o resultado real.
 - Aplicativos UWP aparecem como `ApplicationFrameHost.exe` para fins de perfil.
@@ -198,18 +198,48 @@ Verificações usadas no desenvolvimento:
 
 ```powershell
 cargo fmt --all -- --check
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-cargo build --release
+cargo clippy --workspace --all-targets --locked -- -D warnings
+cargo test --workspace --locked
+cargo audit                 # cargo install cargo-audit
+cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
 ```
 
-A lógica independente de plataforma é coberta por testes automatizados (152 quando
+No Windows, o `scripts\build-local.ps1` confere os pré-requisitos, executa as verificações
+acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.4.exe` com o SHA-256:
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
+```
+
+Detalhes: [docs/windows-local-build.md](docs/windows-local-build.md).
+
+A lógica independente de plataforma é coberta por testes automatizados (172 quando
 executados no Linux). Para refazer os ícones a partir de `assets/caxi-original.png`:
 `python tools/generate_icons.py` (Pillow, NumPy, SciPy).
 
 O fluxo de CI (`.github/workflows/ci.yml`) executa as verificações no Linux e no Windows e
 publica um build `caxi-windows-x64` como artefato do Actions. Esse artefato é para
 desenvolvedores; usuários comuns devem usar o download da versão (Release) acima.
+
+## Segurança e privacidade
+
+A seção completa, em inglês, está no [README principal](README.md#security-and-privacy). Resumo:
+
+- O Caxi usa UI Automation (para achar os elementos da janela), um hook de teclado **temporário**
+  (instalado só enquanto o modo de rótulos ou de rolagem está ativo) e `SendInput` (cliques
+  alternativos, roda do mouse e Win+T para mostrar a barra de tarefas oculta). Não pede
+  privilégios de administrador.
+- As teclas digitadas **não são gravadas, registradas nem enviadas**. O programa não tem código de
+  rede e não envia telemetria. Desde a 2.0.4, o `caxi.log` também não guarda mais o nome dos
+  elementos ativados.
+- Cada versão publicada traz um arquivo `SHA256SUMS.txt`. Para conferir:
+  `Get-FileHash .\caxi-v2.0.4.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
+- **Detecção de antivírus** e **aviso do SmartScreen** são coisas diferentes: a primeira é o
+  julgamento de um produto de segurança (programas que usam hook de teclado podem gerar
+  falsos positivos de aprendizado de máquina); o segundo é uma verificação de *reputação*,
+  comum em programas novos ou sem assinatura, e não diz que o arquivo é malicioso.
+- Não desative o antivírus nem crie exclusões para o Caxi. Para relatar uma vulnerabilidade,
+  veja o [SECURITY.md](SECURITY.md).
 
 ## Estrutura do projeto
 
