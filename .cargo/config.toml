@@ -1,0 +1,8 @@
+# Link the C runtime statically on the Windows MSVC target.
+#
+# Without this, a Rust MSVC executable depends on VCRUNTIME140.dll, which is
+# only present when the Visual C++ Redistributable is installed. Linking it
+# statically keeps Caxi a single self-contained .exe that runs on a clean
+# Windows install. It does not affect other targets.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]
