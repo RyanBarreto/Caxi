@@ -10,7 +10,7 @@ use std::fmt;
 use std::time::Instant;
 
 use caxi_core::shell::Settle;
-use caxi_core::{Element, Rect, Role};
+use caxi_core::{classify_focus, Element, FocusControl, FocusKind, Rect, Role, Writability};
 use windows::core::VARIANT;
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{BOOL, LPARAM, TRUE};
@@ -870,25 +870,52 @@ pub fn list_scroll_areas(automation: &IUIAutomation, hwnd: HWND) -> Vec<ScrollTa
     }
 }
 
-/// True when the focused element is a place where letters are typed.
-pub fn focus_is_text_input(automation: &IUIAutomation) -> bool {
+/// What kind of element has the keyboard focus.
+///
+/// Anything that prevents a definite answer (no focused element, an error from
+/// UI Automation) is reported as [`FocusKind::Unknown`], never as `NotText`:
+/// callers treat "unknown" as "the user may be typing".
+pub fn focus_kind(automation: &IUIAutomation) -> FocusKind {
     unsafe {
         let Ok(el) = automation.GetFocusedElement() else {
-            return false;
+            return FocusKind::Unknown;
         };
         let Ok(ct) = el.CurrentControlType() else {
-            return false;
+            return FocusKind::Unknown;
         };
-        if ct == UIA_EditControlTypeId {
-            return true;
-        }
-        if ct == UIA_DocumentControlTypeId {
-            // Rich-text editors: a document whose value can be written to.
-            if let Some(v) = pattern::<IUIAutomationValuePattern>(&el, UIA_ValuePatternId) {
-                return !v.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true);
+        // Edit controls include password boxes.
+        let control = if ct == UIA_EditControlTypeId {
+            FocusControl::Edit
+        } else if ct == UIA_DocumentControlTypeId {
+            FocusControl::Document
+        } else if ct == UIA_ComboBoxControlTypeId {
+            FocusControl::ComboBox
+        } else {
+            FocusControl::Other
+        };
+        let value = match pattern::<IUIAutomationValuePattern>(&el, UIA_ValuePatternId) {
+            Some(v) => writability(v.CurrentIsReadOnly().map(|b| b.as_bool())),
+            None => Writability::NotExposed,
+        };
+        // Some editors expose a document with only a TextPattern.
+        classify_focus(control, value, || {
+            match pattern::<IUIAutomationTextPattern>(&el, UIA_TextPatternId) {
+                Some(t) => writability(
+                    t.DocumentRange()
+                        .and_then(|r| r.GetAttributeValue(UIA_IsReadOnlyAttributeId))
+                        .and_then(|v| bool::try_from(&v)),
+                ),
+                None => Writability::NotExposed,
             }
-        }
-        false
+        })
+    }
+}
+
+fn writability(read_only: windows::core::Result<bool>) -> Writability {
+    match read_only {
+        Ok(true) => Writability::ReadOnly,
+        Ok(false) => Writability::Writable,
+        Err(_) => Writability::Unclear,
     }
 }
 

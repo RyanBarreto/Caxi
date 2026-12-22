@@ -16,6 +16,7 @@ pub mod scroll;
 pub mod settings;
 pub mod shell;
 pub mod theme;
+pub mod typing;
 
 pub use appearance::{Appearance, LabelMetrics};
 pub use color::Rgb;
@@ -36,3 +37,7 @@ pub use scroll::{
 };
 pub use settings::{Overrides, Settings};
 pub use theme::ThemeMode;
+pub use typing::{
+    classify_focus, should_swallow_scroll_key, watchdog_expired, FocusControl, FocusKind, KeyPress,
+    PauseReason, ScrollKeyContext, TypingGuard, Writability,
+};

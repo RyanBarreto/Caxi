@@ -443,7 +443,7 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
         |v| yes_no(*v),
         |ui, v| bool_switch(ui, v, "Sim"),
     );
-    hint(ui, "Segurar a tecla rola continuamente; soltar interrompe na hora. Dá para trocar a velocidade (1–4) sem sair do modo.");
+    hint(ui, "Segurar a tecla rola continuamente; soltar interrompe na hora. Dá para trocar a velocidade (1–4) sem sair do modo. Com a pausa ativada, se o Caxi não conseguir identificar o campo em foco, as teclas passam para o aplicativo.");
 
     section(ui, "Como a rolagem é enviada");
     row(

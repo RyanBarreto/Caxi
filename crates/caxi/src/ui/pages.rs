@@ -252,7 +252,11 @@ impl CaxiApp {
                 dir.join("caxi.log").display()
             ));
             if ui.button("Abrir a pasta").clicked() {
-                let _ = std::process::Command::new("explorer").arg(dir).spawn();
+                // Absolute path so a stray explorer.exe next to Caxi or in the
+                // current directory can never be picked up instead.
+                let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
+                let explorer = std::path::Path::new(&windir).join("explorer.exe");
+                let _ = std::process::Command::new(explorer).arg(dir).spawn();
             }
         }
         hint(ui, "As configurações antigas do Clickless são importadas automaticamente na primeira execução; os arquivos antigos nunca são apagados.");
