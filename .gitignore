@@ -3,3 +3,5 @@ Cargo.lock.bak
 *.swp
 .vscode/
 .idea/
+/dist
+/build-local-log.txt
