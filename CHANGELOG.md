@@ -1,5 +1,86 @@
 # Changelog
 
+## [2.0.4] - Security, trust and distribution
+
+Transparency and hardening release. No feature was removed or changed and the
+interface is the same. Antivirus and SmartScreen outcomes have **not** been
+tested and are not claimed to have changed (see "Not done / needs outside
+action" below).
+
+### Security
+- `caxi.log` no longer records the name of the UI element that was activated
+  (it could be a file name, a message subject or a document title); only the
+  activation method is logged.
+- The "open folder" button starts `%SystemRoot%\explorer.exe` by absolute path
+  instead of searching for `explorer`.
+- Security audit of the code and its dependencies: see
+  [docs/security-audit.md](docs/security-audit.md). `cargo audit` reports no
+  vulnerabilities or warnings.
+
+### Release candidate review (third pass)
+- A key press now belongs either to the application or to Caxi from the first
+  key-down until release. Before, a change of pause or a modifier in the middle
+  of a press could leave a key stuck in the application or keep scrolling.
+- A key already held when a mode starts stays with the application.
+- Entering a text field while scrolling also restores the mouse pointer.
+- With "exit on window switch" off, scroll mode now ends in an application where
+  Caxi is disabled.
+- Documents that expose only a UI Automation `TextPattern` are now checked for
+  being writable.
+- `caxi.log` no longer quotes lines of an invalid `config.toml`.
+- Added `scripts/build-local.ps1`; the previous host check was always true.
+- Workflows: explicit MSVC target, format and lint before a release, source zip
+  without CRLF conversion, Node 24 versions of the GitHub Actions.
+
+### Typing protection and hook safety (second audit)
+- Scroll mode now starts with its keys **passing through**; they are consumed only
+  after a probe positively confirms that no text field has the focus. Before,
+  the first keys could be swallowed while the focus was still being identified.
+- A failed, missing or hung UI Automation probe now means "unknown" and keys pass
+  through (before it counted as "not typing"). Editable combo boxes and writable
+  documents are recognised as text fields. The indicator says why scrolling is
+  paused (*digitando* or *campo de texto não identificado*).
+- The keyboard hook never swallows keys when no thread would receive them, when
+  the engine thread stopped responding (watchdog, 3 s) or when another hook
+  already exists; a second hook can no longer be installed.
+- Changing settings or the site profile while scroll mode runs now also updates
+  the keys the hook listens to and recomputes the text-field pause. Disabling
+  Caxi for the current window, or starting to capture a shortcut, ends running modes.
+- Documentation corrected: the 20 s / 90 s limits are hint-mode only; Win+T is
+  an injected key combination. See [docs/security-audit-v2.md](docs/security-audit-v2.md).
+
+### Executable
+- The executable now embeds a Windows manifest that requests normal user
+  privileges (`asInvoker`, no UI access) and declares Windows 10/11 support.
+  Previous builds had no manifest.
+- Version information is complete and in English: Product Name "Caxi", File
+  Description "Keyboard Navigation Tool for Windows", File and Product Version
+  2.0.4, Original Filename `caxi.exe`, copyright consistent with `LICENSE`.
+  The icon is unchanged.
+- Release profile: one codegen unit. MSVC builds link the C runtime
+  statically so no Visual C++ Redistributable is needed.
+
+### Build and distribution
+- New `release.yml`: official builds from a version tag on GitHub-hosted
+  Windows runners, `SHA256SUMS.txt`, a GitHub build-provenance attestation
+  (`gh attestation verify`), and a draft release.
+- CI: `--locked` builds, least-privilege permissions, a dependency audit (also
+  weekly), SHA-256 in the build summary. Dependabot for Cargo and Actions.
+
+### Documentation
+- README: new "Security and privacy" section (why the APIs are used, how
+  keyboard events are handled, verifying the SHA-256, antivirus detection vs.
+  SmartScreen reputation). Updated Portuguese README.
+- New `SECURITY.md`, `docs/security-audit.md`, `docs/code-signing.md`
+  (free signing options) and `docs/msix-feasibility.md` (Microsoft Store).
+
+### Not done / needs outside action
+- The executable is **not** digitally signed. A free route (SignPath
+  Foundation) requires an application and approval.
+- SmartScreen reputation cannot be set by code; it builds over time.
+- Antivirus false positives must be reviewed by each vendor.
+- A Microsoft Store/MSIX package is assessed only; it is not part of this release.
+
 ## [2.0.3] - Start menu left to Windows, clearer download and docs
 
 After manual testing on a real Windows machine, the Start menu turned out to
