@@ -1,5 +1,32 @@
 # Changelog
 
+## [2.0.5] - Dynamic profiles and application picker
+
+Pre-alpha. Not yet tested on real Windows.
+
+### Added
+- Website profiles now follow tab switches and navigation in the same window.
+- "+ Adicionar perfil" with separate application and website flows.
+- Application picker (running and installed programs, icons, search, filters,
+  "Procurar…").
+- Website matching with optional subdomains; "Usar site atual".
+- Profile search, per-row enable switch, in-use and conflict indicators.
+- "Perfil ativo" in the settings window and the tray.
+
+### Fixed
+- A website profile's colours, speeds or on/off state could stay applied, or not
+  apply at all, after changing tab or URL.
+- A full address pasted as a site (`https://www.youtube.com/`) never matched.
+- The path `/r/rust` also matched `/r/rustlang`.
+- A missing-glyph box appeared in place of the status dot.
+
+### Changed
+- A website profile with a path now always beats a domain-only one.
+- Path profiles match whole segments only. A 2.0.4 rule relying on a partial
+  segment (`/r/ru`) must be edited.
+- Exported profiles no longer include local program paths.
+- Duplicated profiles start disabled.
+
 ## [2.0.4] - Security, trust and distribution
 
 Transparency and hardening release. No feature was removed or changed and the
