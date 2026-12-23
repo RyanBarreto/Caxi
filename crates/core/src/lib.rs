@@ -5,8 +5,10 @@
 //! labels, draw them, and report the typed keys back through [`HintSet`].
 
 pub mod appearance;
+pub mod apps;
 pub mod color;
 pub mod config;
+pub mod context;
 pub mod element;
 pub mod hints;
 pub mod hotkey;
@@ -19,8 +21,10 @@ pub mod theme;
 pub mod typing;
 
 pub use appearance::{Appearance, LabelMetrics};
+pub use apps::{AppEntry, AppFilter, AppSort, BoundedCache};
 pub use color::Rgb;
 pub use config::{Config, Loaded};
+pub use context::{SiteTracker, Ticket};
 pub use element::{dedupe_by_rect, dedupe_near, fingerprint, Element, Rect, Role};
 pub use hints::{
     generate_labels, validate_alphabet, AlphabetError, HintSet, MatchState, MAX_ALPHABET_LEN,
@@ -28,8 +32,8 @@ pub use hints::{
 };
 pub use hotkey::{Hotkey, HotkeyError, Key};
 pub use profile::{
-    is_browser, normalize_exe, AppMatch, Matcher, ProcessInfo, Profile, Resolved, SiteInfo,
-    SiteMatch,
+    is_browser, normalize_exe, parse_site_input, AppMatch, Matcher, ProcessInfo, Profile, Resolved,
+    SiteError, SiteInfo, SiteMatch,
 };
 pub use scroll::{
     indicator_key, Delta, IndicatorState, IndicatorTimer, ScrollAction, ScrollDelivery, ScrollKeys,

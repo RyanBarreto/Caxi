@@ -574,3 +574,62 @@ mod tests {
         assert!(c.has_site_profiles());
     }
 }
+
+#[cfg(test)]
+mod compat_2_0_4 {
+    use super::*;
+    use crate::profile::{Matcher, SiteInfo};
+
+    /// Shape written by 2.0.4: no `path` and no `exact_host` keys.
+    const OLD: &str = r##"
+version = 2
+enabled = true
+
+[global.scroll]
+sensitivity = 12.0
+
+[[profiles]]
+id = "p1"
+name = "Chrome"
+active = true
+[profiles.matcher.app]
+exe = "chrome.exe"
+title_contains = ""
+class_name = ""
+[profiles.overrides.appearance]
+bg_color = "#FF0000"
+
+[[profiles]]
+id = "p2"
+name = "YouTube"
+active = true
+[profiles.matcher.site]
+host = "youtube.com"
+path_prefix = ""
+[profiles.overrides.scroll]
+sensitivity = 20.0
+"##;
+
+    #[test]
+    fn loads_unchanged_and_resolves_as_before() {
+        let mut c = Config::from_toml_str(OLD).unwrap();
+        assert!(c.repair().is_empty());
+        let chrome = ProcessInfo {
+            exe: "chrome.exe".into(),
+            ..Default::default()
+        };
+        let site = SiteInfo::from_address("m.youtube.com/watch").unwrap();
+        let r = c.resolve(&chrome, Some(&site));
+        assert_eq!(r.settings.scroll.sensitivity, 20.0);
+        assert_eq!(
+            r.settings.appearance.bg_color.to_hex(),
+            "#FF0000",
+            "a site profile that only changes scrolling keeps the app's colour"
+        );
+        assert!(matches!(&c.profiles[1].matcher, Matcher::Site(s) if !s.exact_host));
+        let out = c.to_toml_string();
+        assert!(!out.contains("exact_host"), "{out}");
+        assert!(!out.contains("path = "), "{out}");
+        assert_eq!(Config::from_toml_str(&out).unwrap(), c);
+    }
+}

@@ -14,8 +14,10 @@ use caxi_windows::{
 use eframe::egui::{self, Color32, RichText, ViewportCommand};
 
 use crate::settings::ConfigStore;
+use crate::ui::icons::Icons;
 use crate::ui::theme::{self, err, ok, warn};
 use crate::ui::widgets::Sx;
+use crate::ui::wizard::Wizard;
 use crate::{branding, text, validate};
 
 /// Also used by a second instance to find and raise this window.
@@ -51,6 +53,8 @@ pub enum DialogOutcome {
     /// Text of the chosen file, or a message if it could not be read.
     Imported(Result<String, String>),
     Exported(Result<PathBuf, String>),
+    /// Program chosen with "Procurar…" in the application picker.
+    Program(Result<caxi_core::AppEntry, String>),
     Cancelled,
 }
 
@@ -68,6 +72,11 @@ pub struct CaxiApp {
     pub selected_profile: Option<usize>,
     pub confirm_delete: Option<usize>,
     pub confirm_reset: bool,
+    pub profile_search: String,
+    pub wizard: Option<Wizard>,
+    pub icons: Icons,
+    /// Answer to "Usar site atual".
+    pub current_site: Option<Result<String, String>>,
     pub sx: Sx,
     pub preview_request: Option<Appearance>,
 
@@ -148,6 +157,10 @@ impl CaxiApp {
             selected_profile: None,
             confirm_delete: None,
             confirm_reset: false,
+            profile_search: String::new(),
+            wizard: None,
+            icons: Icons::default(),
+            current_site: None,
             sx: Sx::default(),
             preview_request: None,
             enabled: cfg.enabled,
@@ -357,6 +370,7 @@ impl CaxiApp {
                 }
                 Event::Context(info) => self.context = Some(info),
                 Event::ScrollMode(on) => self.scroll_active = on,
+                Event::CurrentSite(answer) => self.current_site = Some(answer),
             }
         }
     }
@@ -375,6 +389,8 @@ impl CaxiApp {
                             Some((true, format!("Perfis exportados para {}", p.display())));
                     }
                     DialogOutcome::Imported(Ok(txt)) => self.import_text(&txt),
+                    DialogOutcome::Program(Ok(app)) => self.program_chosen(app),
+                    DialogOutcome::Program(Err(e)) => self.profile_message = Some((false, e)),
                 }
             }
             Err(mpsc::TryRecvError::Disconnected) => self.dialog = None,
@@ -417,14 +433,27 @@ impl CaxiApp {
                 } else {
                     ("Desativado", Color32::GRAY)
                 };
-                ui.label(RichText::new(format!("● {txt}")).small().color(col));
+                ui.label(RichText::new(format!("• {txt}")).small().color(col));
             });
         });
+        let active = self
+            .context
+            .as_ref()
+            .map_or("Global", |c| c.active_profile());
+        ui.add(
+            egui::Label::new(
+                RichText::new(format!("Perfil ativo: {active}"))
+                    .small()
+                    .weak(),
+            )
+            .truncate(),
+        );
         ui.add_space(10.0);
         for (page, name) in Page::ALL {
             let label = RichText::new(name).size(14.5);
             if ui.selectable_label(self.page == page, label).clicked() {
                 self.sx.stop();
+                self.wizard = None;
                 self.page = page;
             }
         }
@@ -524,7 +553,7 @@ impl eframe::App for CaxiApp {
             egui::ScrollArea::vertical()
                 .auto_shrink([false, false])
                 .show(ui, |ui| {
-                    ui.set_max_width(720.0);
+                    ui.set_max_width(ui.available_width().min(720.0));
                     match self.page {
                         Page::General => self.page_general(ui),
                         Page::Appearance => self.page_appearance(ui),

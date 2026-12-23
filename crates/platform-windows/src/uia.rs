@@ -7,7 +7,7 @@
 
 use std::fmt;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use caxi_core::shell::Settle;
 use caxi_core::{classify_focus, Element, FocusControl, FocusKind, Rect, Role, Writability};
@@ -708,38 +708,102 @@ fn synthetic_click(rect: &Rect, right: bool) -> Result<()> {
 /// Chromium browsers (Chrome, Edge, Brave, Opera, Vivaldi…) name the address
 /// field's class `OmniboxViewViews`; Firefox exposes it with the automation id
 /// `urlbar-input`. Both are independent of the UI language and of the window
-/// title. Returns `None` when the field cannot be found (accessibility not yet
-/// enabled in the browser, full-screen mode, kiosk…): callers then fall back to
-/// the application profile.
+/// title. Returns `None` whenever the address cannot be trusted: field not
+/// found (accessibility not yet enabled, full screen, kiosk…), hidden, or
+/// being typed in. Callers then fall back to the application profile.
 pub fn read_address(automation: &IUIAutomation, hwnd: HWND) -> Option<String> {
-    unsafe {
-        let root = automation.ElementFromHandle(hwnd).ok()?;
-        let by_class = automation
-            .CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("OmniboxViewViews"))
-            .ok()?;
-        let by_id = automation
-            .CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from("urlbar-input"))
-            .ok()?;
-        let cond = automation.CreateOrCondition(&by_class, &by_id).ok()?;
+    AddressReader::default().read(automation, hwnd)
+}
+
+/// How long a window without an address field is left alone, so that the
+/// periodic check does not walk a whole page tree again and again.
+const MISSING_FOR: Duration = Duration::from_secs(3);
+
+/// [`read_address`] that remembers the address field, so repeated reads of the
+/// same window cost a property query instead of a tree search.
+#[derive(Default)]
+pub struct AddressReader {
+    cached: Option<(isize, IUIAutomationElement)>,
+    missing: Option<(isize, Instant)>,
+}
+
+impl AddressReader {
+    pub fn read(&mut self, automation: &IUIAutomation, hwnd: HWND) -> Option<String> {
+        let key = hwnd.0 as isize;
+        if let Some((w, el)) = &self.cached {
+            if *w == key {
+                match unsafe { address_value(el) } {
+                    Ok(v) => return v,
+                    Err(_) => self.cached = None, // the element went away
+                }
+            }
+        }
+        if matches!(self.missing, Some((w, at)) if w == key && at.elapsed() < MISSING_FOR) {
+            return None;
+        }
         // Chromium switches its accessibility tree on at the first UIA query, so
         // the first attempt can come back empty.
         for attempt in 0..2 {
-            if let Ok(el) = root.FindFirst(TreeScope_Descendants, &cond) {
-                if let Some(v) = pattern::<IUIAutomationValuePattern>(&el, UIA_ValuePatternId) {
-                    if let Ok(s) = v.CurrentValue() {
-                        let s = s.to_string();
-                        if !s.trim().is_empty() {
-                            return Some(s);
-                        }
-                    }
-                }
+            if let Some(el) = unsafe { find_address(automation, hwnd) } {
+                let value = unsafe { address_value(&el) }.ok().flatten();
+                self.cached = Some((key, el));
+                self.missing = None;
+                return value;
             }
             if attempt == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(150));
             }
         }
+        self.missing = Some((key, Instant::now()));
         None
     }
+}
+
+/// `Err`: the element is no longer usable. `Ok(None)`: not trustworthy now.
+unsafe fn address_value(el: &IUIAutomationElement) -> Result<Option<String>> {
+    if el.CurrentHasKeyboardFocus()?.as_bool() || el.CurrentIsOffscreen()?.as_bool() {
+        return Ok(None);
+    }
+    let Some(v) = pattern::<IUIAutomationValuePattern>(el, UIA_ValuePatternId) else {
+        return Ok(None);
+    };
+    let s = v.CurrentValue()?.to_string();
+    Ok((!s.trim().is_empty()).then_some(s))
+}
+
+unsafe fn find_address(automation: &IUIAutomation, hwnd: HWND) -> Option<IUIAutomationElement> {
+    let root = automation.ElementFromHandle(hwnd).ok()?;
+    let by_class = automation
+        .CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("OmniboxViewViews"))
+        .ok()?;
+    if let Ok(el) = root.FindFirst(TreeScope_Descendants, &by_class) {
+        // A web page can give its own elements any class name: the real
+        // Chromium field is never inside a document.
+        if !inside_document(automation, &el) {
+            return Some(el);
+        }
+    }
+    let by_id = automation
+        .CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from("urlbar-input"))
+        .ok()?;
+    root.FindFirst(TreeScope_Descendants, &by_id).ok()
+}
+
+unsafe fn inside_document(automation: &IUIAutomation, el: &IUIAutomationElement) -> bool {
+    let Ok(walker) = automation.ControlViewWalker() else {
+        return false;
+    };
+    let mut current = el.clone();
+    for _ in 0..32 {
+        let Ok(parent) = walker.GetParentElement(&current) else {
+            break;
+        };
+        if parent.CurrentControlType() == Ok(UIA_DocumentControlTypeId) {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
 // ───────────────────────── scroll areas ─────────────────────────

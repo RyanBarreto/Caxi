@@ -33,10 +33,12 @@ pub fn is_browser(exe: &str) -> bool {
 pub fn normalize_exe(exe: &str) -> String {
     let name = exe
         .trim()
+        .trim_matches('"')
+        .trim()
         .rsplit(['\\', '/'])
         .next()
         .unwrap_or("")
-        .to_ascii_lowercase();
+        .to_lowercase();
     if name.is_empty() || name.ends_with(".exe") {
         name
     } else {
@@ -86,12 +88,12 @@ impl SiteInfo {
             .filter(|(_, p)| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit()))
             .map_or(authority, |(h, _)| h);
         let host = normalize_host(host);
-        if host.is_empty() || !(host.contains('.') || host == "localhost") {
+        if !valid_host(&host) {
             return None;
         }
         if !host
             .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '.' || c == '-' || c == '_')
+            .all(|c| c.is_alphanumeric() || c == '.' || c == '-' || c == '_')
         {
             return None;
         }
@@ -105,8 +107,90 @@ impl SiteInfo {
 }
 
 fn normalize_host(h: &str) -> String {
-    let h = h.trim().trim_end_matches('.').to_ascii_lowercase();
+    let h = h.trim().trim_end_matches('.').to_lowercase();
     h.strip_prefix("www.").unwrap_or(&h).to_string()
+}
+
+/// `localhost`, or at least two non-empty labels that do not start or end with `-`.
+fn valid_host(h: &str) -> bool {
+    h == "localhost"
+        || (h.len() <= 253
+            && h.contains('.')
+            && h.split('.').all(|l| {
+                !l.is_empty() && l.len() <= 63 && !l.starts_with('-') && !l.ends_with('-')
+            }))
+}
+
+/// Comparable form of a path: percent escapes decoded (except `/`), lower case,
+/// no trailing slash. The site root is the empty string.
+fn normalize_path(p: &str) -> String {
+    let bytes = p.trim().as_bytes();
+    let mut out = Vec::with_capacity(bytes.len() + 1);
+    let mut i = 0;
+    while i < bytes.len() {
+        let hex = |b: u8| (b as char).to_digit(16);
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let (Some(a), Some(b)) = (hex(bytes[i + 1]), hex(bytes[i + 2])) {
+                let v = (a * 16 + b) as u8;
+                if v != b'/' {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    let mut s = String::from_utf8_lossy(&out).to_lowercase();
+    while s.ends_with('/') {
+        s.pop();
+    }
+    if !s.is_empty() && !s.starts_with('/') {
+        s.insert(0, '/');
+    }
+    s
+}
+
+/// Why a typed site address cannot be used in a profile.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SiteError {
+    Empty,
+    /// `chrome://`, `file://`, `ftp://`…
+    NotWeb,
+    Invalid,
+}
+
+impl SiteError {
+    /// Message shown to the user (the interface is in Portuguese).
+    pub fn message(&self) -> &'static str {
+        match self {
+            SiteError::Empty => "Digite o endereço do site, por exemplo youtube.com.",
+            SiteError::NotWeb => "Só é possível criar perfis para sites (http ou https).",
+            SiteError::Invalid => {
+                "Esse endereço não parece um site. Exemplos: youtube.com ou github.com/usuario."
+            }
+        }
+    }
+}
+
+/// Turns anything a person may type or paste (`youtube.com`,
+/// `https://www.youtube.com/`, `*.github.com/a?utm=1`) into a normalised host
+/// and path. The path is empty for the site root; query and fragment are dropped.
+pub fn parse_site_input(input: &str) -> Result<(String, String), SiteError> {
+    let t = input.trim();
+    if t.is_empty() {
+        return Err(SiteError::Empty);
+    }
+    if let Some((scheme, _)) = t.split_once("://") {
+        if !scheme.eq_ignore_ascii_case("http") && !scheme.eq_ignore_ascii_case("https") {
+            return Err(SiteError::NotWeb);
+        }
+    }
+    let t = t.replacen("://*.", "://", 1);
+    let t = t.strip_prefix("*.").unwrap_or(&t);
+    let site = SiteInfo::from_address(t).ok_or(SiteError::Invalid)?;
+    Ok((site.host, normalize_path(&site.path)))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -118,6 +202,10 @@ pub struct AppMatch {
     pub title_contains: String,
     /// Optional: exact window class name.
     pub class_name: String,
+    /// Full path of the program when it was picked from the list. Used only to
+    /// show its icon, never for matching, and left out of exported files.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub path: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -125,8 +213,11 @@ pub struct AppMatch {
 pub struct SiteMatch {
     /// `youtube.com` matches the domain and its subdomains; `*.` prefix is accepted.
     pub host: String,
-    /// Optional path prefix such as `/r/rust`.
+    /// Optional path such as `/r/rust`: that page and everything below it.
     pub path_prefix: String,
+    /// `true` excludes subdomains. Absent in 2.0.4 files, which included them.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub exact_host: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -165,28 +256,75 @@ impl AppMatch {
 }
 
 impl SiteMatch {
+    /// Host and path as used for comparisons. The host field may hold a whole
+    /// address (2.0.4 let people paste one); its path counts when no separate
+    /// path was given.
+    pub fn normalized(&self) -> Option<(String, String)> {
+        let (host, host_path) = parse_site_input(&self.host).ok()?;
+        let own = normalize_path(self.path_prefix.split(['?', '#']).next().unwrap_or(""));
+        Some((host, if own.is_empty() { host_path } else { own }))
+    }
+
+    /// `None` = no match; otherwise a specificity score (higher wins). Any
+    /// profile with a path beats any profile for a whole domain.
     pub fn score(&self, site: &SiteInfo) -> Option<u32> {
-        let pat = normalize_host(self.host.trim().trim_start_matches("*."));
-        if pat.is_empty() {
+        let (host, path) = self.normalized()?;
+        let exact = site.host == host;
+        let sub = !self.exact_host
+            && site.host.len() > host.len()
+            && site.host.ends_with(&host)
+            && site.host.as_bytes()[site.host.len() - host.len() - 1] == b'.';
+        if !exact && !sub {
             return None;
         }
-        let host_ok = site.host == pat || site.host.ends_with(&format!(".{pat}"));
-        if !host_ok {
-            return None;
-        }
-        let prefix = self.path_prefix.trim();
-        if !prefix.is_empty() {
-            let prefix = if prefix.starts_with('/') {
-                prefix.to_string()
-            } else {
-                format!("/{prefix}")
-            };
-            if !site.path.to_lowercase().starts_with(&prefix.to_lowercase()) {
+        if !path.is_empty() {
+            let page = normalize_path(&site.path);
+            let below = page
+                .strip_prefix(&path)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'));
+            if !below {
                 return None;
             }
         }
-        // More labels in the pattern and a longer path = more specific.
-        Some(1 + pat.split('.').count() as u32 * 100 + prefix.len() as u32)
+        let labels = host.split('.').count() as u32;
+        Some(1 + path.len().min(100_000) as u32 * 10_000 + labels * 10 + u32::from(self.exact_host))
+    }
+}
+
+/// Another enabled profile aimed at the same target as `profiles[index]`. Only
+/// one of the two can ever win, so the interface warns about it.
+pub fn conflicts(profiles: &[Profile], index: usize) -> Vec<usize> {
+    let Some(me) = profiles.get(index) else {
+        return Vec::new();
+    };
+    if !me.active || !me.matcher_is_complete() {
+        return Vec::new();
+    }
+    profiles
+        .iter()
+        .enumerate()
+        .filter(|(i, p)| *i != index && p.active && same_target(&me.matcher, &p.matcher))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+pub fn same_target(a: &Matcher, b: &Matcher) -> bool {
+    match (a, b) {
+        (Matcher::App(a), Matcher::App(b)) => {
+            let exe = normalize_exe(&a.exe);
+            !exe.is_empty()
+                && exe == normalize_exe(&b.exe)
+                && a.title_contains.trim().to_lowercase() == b.title_contains.trim().to_lowercase()
+                && a.class_name
+                    .trim()
+                    .eq_ignore_ascii_case(b.class_name.trim())
+        }
+        (Matcher::Site(a), Matcher::Site(b)) => {
+            a.exact_host == b.exact_host
+                && a.normalized().is_some()
+                && a.normalized() == b.normalized()
+        }
+        _ => false,
     }
 }
 
@@ -252,7 +390,7 @@ impl Profile {
     pub fn matcher_is_complete(&self) -> bool {
         match &self.matcher {
             Matcher::App(a) => !a.exe.trim().is_empty(),
-            Matcher::Site(s) => !s.host.trim().is_empty(),
+            Matcher::Site(s) => s.normalized().is_some(),
         }
     }
 }
@@ -358,7 +496,17 @@ struct Bundle {
 pub fn export_profiles(profiles: &[&Profile]) -> String {
     let b = Bundle {
         caxi_profiles: 1,
-        profiles: profiles.iter().map(|p| (*p).clone()).collect(),
+        profiles: profiles
+            .iter()
+            .map(|p| {
+                let mut p = (*p).clone();
+                // A full path can contain the Windows user name.
+                if let Matcher::App(a) = &mut p.matcher {
+                    a.path.clear();
+                }
+                p
+            })
+            .collect(),
     };
     toml::to_string_pretty(&b).expect("profiles are serialisable")
 }
@@ -467,6 +615,7 @@ mod tests {
         let m = SiteMatch {
             host: "reddit.com".into(),
             path_prefix: String::new(),
+            ..Default::default()
         };
         assert!(m.score(&site("old.reddit.com/r/x")).is_some());
         assert!(m.score(&site("www.reddit.com")).is_some());
@@ -477,11 +626,13 @@ mod tests {
         let wild = SiteMatch {
             host: "*.github.com".into(),
             path_prefix: String::new(),
+            ..Default::default()
         };
         assert!(wild.score(&site("gist.github.com")).is_some());
         let p = SiteMatch {
             host: "reddit.com".into(),
             path_prefix: "r/rust".into(),
+            ..Default::default()
         };
         assert!(p.score(&site("reddit.com/r/Rust/top")).is_some());
         assert!(p.score(&site("reddit.com/r/linux")).is_none());
@@ -672,5 +823,146 @@ exe = ""
         let t = toml::to_string(&p).unwrap();
         assert!(t.contains("[matcher.site]"), "{t}");
         assert_eq!(toml::from_str::<Profile>(&t).unwrap(), p);
+    }
+
+    fn site_match(input: &str, exact_host: bool) -> SiteMatch {
+        let (host, path_prefix) = parse_site_input(input).unwrap();
+        SiteMatch {
+            host,
+            path_prefix,
+            exact_host,
+        }
+    }
+
+    #[test]
+    fn typed_addresses_are_normalised() {
+        for s in [
+            "youtube.com",
+            "www.youtube.com",
+            "https://youtube.com",
+            "  https://www.YouTube.com/  ",
+            "youtube.com/?utm_source=x#top",
+            "*.youtube.com",
+        ] {
+            assert_eq!(
+                parse_site_input(s).unwrap(),
+                ("youtube.com".into(), String::new()),
+                "{s}"
+            );
+        }
+        assert_eq!(
+            parse_site_input("https://github.com/RyanBarreto/Caxi/?tab=1").unwrap(),
+            ("github.com".into(), "/ryanbarreto/caxi".into())
+        );
+        assert_eq!(parse_site_input(" "), Err(SiteError::Empty));
+        assert_eq!(parse_site_input("chrome://flags"), Err(SiteError::NotWeb));
+        for bad in ["youtube", "a..com", "-a.com", "a b.com", ".com"] {
+            assert_eq!(parse_site_input(bad), Err(SiteError::Invalid), "{bad}");
+        }
+    }
+
+    #[test]
+    fn lookalike_domains_never_match() {
+        let m = site_match("youtube.com", false);
+        for s in ["fakeyoutube.com", "youtube.com.example.org", "youtube.co"] {
+            assert!(m.score(&site(s)).is_none(), "{s}");
+        }
+        assert!(m
+            .score(&site("https://youtube.com@evil.example/x"))
+            .is_none());
+    }
+
+    #[test]
+    fn subdomains_are_optional() {
+        assert!(site_match("youtube.com", false)
+            .score(&site("m.youtube.com"))
+            .is_some());
+        let exact = site_match("youtube.com", true);
+        assert!(exact.score(&site("m.youtube.com")).is_none());
+        assert!(exact.score(&site("www.youtube.com/watch")).is_some());
+    }
+
+    #[test]
+    fn a_path_covers_itself_and_descendants_only() {
+        let m = site_match("github.com/RyanBarreto", false);
+        for ok in [
+            "github.com/ryanbarreto",
+            "github.com/RyanBarreto/Caxi/issues",
+        ] {
+            assert!(m.score(&site(ok)).is_some(), "{ok}");
+        }
+        for no in ["github.com/RyanBarretoX", "github.com/", "github.com/other"] {
+            assert!(m.score(&site(no)).is_none(), "{no}");
+        }
+        let accented = site_match("pt.wikipedia.org/wiki/S%C3%A3o_Paulo", false);
+        assert!(accented
+            .score(&site("pt.wikipedia.org/wiki/São_Paulo"))
+            .is_some());
+    }
+
+    #[test]
+    fn a_whole_address_pasted_in_2_0_4_now_matches() {
+        let m = SiteMatch {
+            host: "https://www.youtube.com/".into(),
+            ..Default::default()
+        };
+        assert!(m.score(&site("youtube.com/watch")).is_some());
+    }
+
+    #[test]
+    fn a_path_profile_beats_a_longer_domain_profile() {
+        let page = site("old.reddit.com/r/rust");
+        let domain = site_match("old.reddit.com", false).score(&page);
+        let path = site_match("reddit.com/r/rust", false).score(&page);
+        assert!(path > domain);
+    }
+
+    #[test]
+    fn conflicts_are_detected_after_normalisation() {
+        let a = Profile::new_site("A", "youtube.com");
+        let b = Profile::new_site("B", "https://www.youtube.com/");
+        let c = Profile::new_app("C", "Code.exe");
+        let d = Profile::new_app("D", "C:\\x\\code");
+        let mut ps = vec![a, b, c, d];
+        assert_eq!(conflicts(&ps, 0), vec![1]);
+        assert_eq!(conflicts(&ps, 3), vec![2]);
+        ps[1].active = false;
+        assert!(
+            conflicts(&ps, 0).is_empty(),
+            "disabled profiles do not clash"
+        );
+    }
+
+    #[test]
+    fn executable_names_are_normalised() {
+        for s in [
+            "Code.exe",
+            "code",
+            "\"C:\\Apps\\CODE.EXE\"",
+            "c:/apps/code.exe ",
+        ] {
+            assert_eq!(normalize_exe(s), "code.exe", "{s}");
+        }
+    }
+
+    #[test]
+    fn leaving_a_context_returns_to_the_global_settings() {
+        let g = Settings::default();
+        let ps = profiles();
+        let yt = resolve(&g, &ps, &proc("chrome.exe"), Some(&site("youtube.com")));
+        assert_ne!(yt.settings, g);
+        let after = resolve(&g, &ps, &proc("notepad.exe"), None);
+        assert_eq!(after.settings, g);
+        assert_eq!((after.app_profile, after.site_profile), (None, None));
+        assert_eq!(g, Settings::default(), "the global profile is untouched");
+    }
+
+    #[test]
+    fn export_leaves_out_local_paths() {
+        let mut p = Profile::new_app("A", "a.exe");
+        if let Matcher::App(a) = &mut p.matcher {
+            a.path = "C:\\Users\\maria\\a.exe".into();
+        }
+        assert!(!export_profiles(&[&p]).contains("maria"));
     }
 }

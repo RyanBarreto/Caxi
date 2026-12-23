@@ -14,6 +14,8 @@
 //! Pure helpers (`keymap`, `autostart::run_command`) compile and are tested on
 //! every OS; everything else is Windows-only.
 
+#[cfg(windows)]
+pub mod apps;
 pub mod autostart;
 pub mod keymap;
 
@@ -36,6 +38,8 @@ mod overlay;
 mod process;
 #[cfg(windows)]
 mod scrollmode;
+#[cfg(windows)]
+mod sitewatch;
 #[cfg(windows)]
 mod taskbar;
 #[cfg(windows)]

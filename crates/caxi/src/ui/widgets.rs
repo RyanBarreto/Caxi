@@ -55,12 +55,14 @@ pub fn row<T: Clone>(
     show: impl Fn(&T) -> String,
     edit: impl FnOnce(&mut Ui, &mut T),
 ) {
+    // Narrower in the profile editor, so the value still fits beside it.
+    let width = (ui.available_width() * 0.4).clamp(150.0, LABEL_WIDTH);
     ui.horizontal(|ui| {
         ui.allocate_ui_with_layout(
-            egui::vec2(LABEL_WIDTH, 22.0),
+            egui::vec2(width, 22.0),
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
-                ui.set_min_size(egui::vec2(LABEL_WIDTH, 22.0));
+                ui.set_min_size(egui::vec2(width, 22.0));
                 ui.add(egui::Label::new(label).truncate());
             },
         );
@@ -78,7 +80,8 @@ pub fn row<T: Clone>(
                 match value {
                     Some(v) => edit(ui, v),
                     None => {
-                        ui.label(RichText::new(format!("herdado: {}", show(inherited))).weak());
+                        let text = RichText::new(format!("herdado: {}", show(inherited))).weak();
+                        ui.add(egui::Label::new(text).truncate());
                     }
                 }
             }
@@ -223,4 +226,51 @@ pub fn key_field(ui: &mut Ui, sx: &mut Sx, id: &str, k: &mut Key) {
             }
         }
     });
+}
+
+/// A clickable list entry: a title and a detail line, left aligned, each cut
+/// with "…" when too long. Focusable, so Tab and Enter work.
+pub fn entry(ui: &mut Ui, selected: bool, title: &str, detail: &str, dim: bool) -> egui::Response {
+    let size = egui::vec2(ui.available_width(), 38.0);
+    let (rect, response) = ui.allocate_exact_size(size, egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::selected(
+            egui::Role::Button,
+            true,
+            selected,
+            format!("{title}, {detail}"),
+        )
+    });
+    let visuals = ui.style().interact_selectable(&response, selected);
+    if selected || response.hovered() || response.has_focus() {
+        ui.painter().rect(
+            rect,
+            visuals.corner_radius,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let strong = if dim {
+        ui.visuals().weak_text_color()
+    } else {
+        visuals.text_color()
+    };
+    let weak = if selected {
+        visuals.text_color()
+    } else {
+        ui.visuals().weak_text_color()
+    };
+    for (text, font, color, y) in [(title, 14.0, strong, 3.0), (detail, 11.5, weak, 21.0)] {
+        let mut job = egui::text::LayoutJob::simple_singleline(
+            text.to_owned(),
+            egui::FontId::proportional(font),
+            color,
+        );
+        job.wrap = egui::text::TextWrapping::truncate_at_width(rect.width() - 12.0);
+        let galley = ui.painter().layout_job(job);
+        ui.painter()
+            .galley(rect.min + egui::vec2(6.0, y), galley, color);
+    }
+    response
 }

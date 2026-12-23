@@ -22,8 +22,9 @@ use std::time::{Duration, Instant};
 use caxi_core::shell::{focus_left_menu, FollowUp, LiveRefresh, Settle};
 use caxi_core::{
     dedupe_near, fingerprint, indicator_key, is_browser, Appearance, Config, Element, FocusKind,
-    HintSet, Hotkey, IndicatorState, IndicatorTimer, MatchState, PauseReason, Rect, Resolved,
-    ScrollAction, ScrollDelivery, ScrollSettings, Scroller, Settings, SiteInfo, TypingGuard,
+    HintSet, Hotkey, IndicatorState, IndicatorTimer, MatchState, PauseReason, ProcessInfo, Rect,
+    Resolved, ScrollAction, ScrollDelivery, ScrollSettings, Scroller, Settings, SiteInfo,
+    SiteTracker, TypingGuard,
 };
 use windows::core::HRESULT;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -35,7 +36,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::foreground::{ForegroundWatcher, WM_APP_FOREGROUND};
+use crate::foreground::{ForegroundWatcher, TitleWatcher, WM_APP_FOREGROUND, WM_APP_TITLE};
 use crate::gdi::work_area_at;
 use crate::keyhook::{
     heartbeat, set_scroll_passthrough, update_scroll_bindings, KeyHook, WM_APP_HINT_CANCEL,
@@ -45,6 +46,7 @@ use crate::keymap::{hint_char, modifier_flags, vk_code, VK_BACK, VK_ESCAPE};
 use crate::overlay::Overlay;
 use crate::process;
 use crate::scrollmode::{post_wheel, Indicator, WheelInput};
+use crate::sitewatch::{SiteAnswer, SiteRequest, SiteWorker, WM_APP_SITE_DONE};
 use crate::taskbar;
 use crate::tray::{Tray, TrayAction};
 use crate::uia::{self, ActivationMethod, Scanned, ScrollTarget, Source};
@@ -66,6 +68,8 @@ const PREVIEW_FOR: Duration = Duration::from_secs(4);
 const PROBE_ABANDON_AFTER: Duration = Duration::from_secs(5);
 /// Labels reserved for the taskbar when it is included with a window scan.
 const TASKBAR_RESERVE: usize = 60;
+/// Programs remembered for "used recently"; in memory only.
+const RECENT_APPS: usize = 20;
 
 // ───────────────────────────── public API ─────────────────────────────
 
@@ -120,16 +124,32 @@ pub enum Command {
     ResumeHotkeys,
     /// Shows sample labels on the real desktop for a few seconds.
     PreviewLabels(Box<Appearance>),
+    /// Read, once, the address of the last browser that was in front.
+    ReadCurrentSite,
     Quit,
 }
 
-/// What the engine knows about the window the user is working in.
-#[derive(Debug, Clone, Default)]
+/// The last window outside Caxi and the shell that the user worked in.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct ContextInfo {
     pub app: String,
     pub app_profile: Option<String>,
+    pub app_profile_id: Option<String>,
     pub site: Option<String>,
     pub site_profile: Option<String>,
+    pub site_profile_id: Option<String>,
+    /// Executables recently in front, newest first (never written to disk).
+    pub recent: Vec<String>,
+}
+
+impl ContextInfo {
+    /// Name shown as "Perfil ativo".
+    pub fn active_profile(&self) -> &str {
+        self.site_profile
+            .as_deref()
+            .or(self.app_profile.as_deref())
+            .unwrap_or("Global")
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -165,6 +185,8 @@ pub enum Event {
     DisabledHere(String),
     Context(ContextInfo),
     ScrollMode(bool),
+    /// Answer to [`Command::ReadCurrentSite`]: host and path, or why not.
+    CurrentSite(Result<String, String>),
 }
 
 pub struct EngineHandle {
@@ -279,7 +301,12 @@ struct HintSession {
 
 enum Phase {
     Idle,
-    Scanning { seq: u64, started: Instant },
+    Scanning {
+        seq: u64,
+        started: Instant,
+        /// The window of a plain window scan: leaving it cancels the scan.
+        window: Option<isize>,
+    },
     Hinting(Box<HintSession>),
 }
 
@@ -378,8 +405,6 @@ struct ScrollSession {
     guard: TypingGuard,
     /// Why scroll keys currently pass through (`None` = they are consumed).
     paused: Option<PauseReason>,
-    /// Site found for the window being scrolled (for profile re-resolution).
-    site: Option<SiteInfo>,
     want_areas: bool,
     /// When the indicator is shown, fading and hidden.
     timer: IndicatorTimer,
@@ -428,6 +453,17 @@ struct Engine {
 
     fg: Fg,
     watcher: Option<ForegroundWatcher>,
+    /// Follows the site of the browser in front (see [`SiteTracker`]).
+    tracker: SiteTracker,
+    clock: Instant,
+    site_worker: Option<SiteWorker>,
+    title_watch: Option<TitleWatcher>,
+    site_timer: Option<usize>,
+    /// Last context outside Caxi and the shell, for the "active profile" display.
+    external: Option<(ProcessInfo, Option<SiteInfo>)>,
+    last_browser: isize,
+    recent: Vec<String>,
+    published: ContextInfo,
     suspended: bool,
     slots: [Slot; 3],
 
@@ -498,6 +534,15 @@ fn run(
         scan_is_follow_up: false,
         trigger_vk: 0,
         watcher: None,
+        tracker: SiteTracker::default(),
+        clock: Instant::now(),
+        site_worker: None,
+        title_watch: None,
+        site_timer: None,
+        external: None,
+        last_browser: 0,
+        recent: Vec::new(),
+        published: ContextInfo::default(),
         suspended: false,
         slots: [
             Slot {
@@ -538,6 +583,8 @@ fn run(
             WM_APP_ACTIVATED => eng.on_activated(msg.wParam.0),
             WM_APP_PROBE_DONE => eng.on_probe_done(),
             WM_APP_FOREGROUND => eng.on_foreground_changed(HWND(msg.wParam.0 as *mut _)),
+            WM_APP_TITLE => eng.on_title_changed(),
+            WM_APP_SITE_DONE => eng.on_site_answers(),
             WM_APP_HINT_KEY => eng.on_hint_key(msg.wParam.0 as u32),
             WM_APP_HINT_CANCEL => eng.end_session(),
             WM_APP_SCROLL_KEY => eng.on_scroll_key(msg.wParam.0, msg.lParam.0 != 0),
@@ -545,6 +592,8 @@ fn run(
                 let id = Some(msg.wParam.0);
                 if id == eng.scroll_timer {
                     eng.on_scroll_tick();
+                } else if id == eng.site_timer {
+                    eng.on_site_wake();
                 } else if id == eng.indicator_timer {
                     eng.on_indicator_timer();
                 } else if id == eng.timer && eng.on_tick() {
@@ -587,10 +636,19 @@ impl Engine {
         } else {
             "desativado"
         };
-        format!("Caxi — {state} ({})", self.config.global.hint_hotkey)
+        // Windows cuts tray tooltips at 127 characters.
+        let profile: String = self.published.active_profile().chars().take(48).collect();
+        format!(
+            "Caxi — {state} ({})\nPerfil ativo: {profile}",
+            self.config.global.hint_hotkey
+        )
     }
 
     fn start(&mut self) {
+        self.site_worker = self
+            .automation
+            .clone()
+            .map(|a| SiteWorker::new(a, self.thread_id));
         self.watcher = ForegroundWatcher::new(self.thread_id);
         let fg = unsafe { GetForegroundWindow() };
         self.refresh_fg(fg);
@@ -617,6 +675,7 @@ impl Engine {
         self.end_scroll();
         self.preview = None;
         self.watcher = None;
+        self.title_watch = None;
         for k in HotkeyKind::ALL {
             self.unregister(k);
         }
@@ -625,6 +684,7 @@ impl Engine {
             self.timer.take(),
             self.scroll_timer.take(),
             self.indicator_timer.take(),
+            self.site_timer.take(),
         ]
         .into_iter()
         .flatten()
@@ -658,6 +718,7 @@ impl Engine {
                     self.sync_hotkeys();
                 }
                 Command::PreviewLabels(a) => self.show_preview(&a),
+                Command::ReadCurrentSite => self.read_current_site(),
             }
         }
         false
@@ -668,25 +729,9 @@ impl Engine {
         c.enabled = self.config.enabled;
         self.config = c;
         self.clear_failures();
-        self.recompute_fg();
-        self.sync_hotkeys();
+        self.watch_site();
         self.refresh_tray();
-        // A profile may now switch Caxi off for the window in front: a running
-        // mode must not keep swallowing keys there.
-        if !self.fg.resolved.enabled && !self.config.has_site_profiles() {
-            self.end_session();
-            self.end_scroll();
-        }
-        if let Some(mut s) = self.scroll.take() {
-            let resolved = self.config.resolve(&self.fg.process, s.site.as_ref());
-            if resolved.enabled {
-                self.retune_scroll(&mut s, resolved.settings.scroll);
-                self.scroll = Some(s);
-            } else {
-                self.scroll = Some(s);
-                self.end_scroll();
-            }
-        }
+        self.context_changed();
         // New indicator options take effect at once (shown, hidden or re-timed).
         self.update_indicator();
     }
@@ -701,6 +746,9 @@ impl Engine {
             self.end_session();
             self.end_scroll();
         }
+        // No browser is inspected while Caxi is off.
+        self.watch_site();
+        self.recompute_fg();
         self.sync_hotkeys();
         self.refresh_tray();
         (self.ui.on_enabled_changed)(enabled);
@@ -710,51 +758,206 @@ impl Engine {
     fn refresh_tray(&self) {
         if let Some(t) = &self.tray {
             t.set_state(self.config.enabled, &self.tooltip());
+            t.set_profile(self.published.active_profile());
         }
     }
 
     // ───────── context (foreground app → profile) ─────────
 
+    fn now_ms(&self) -> u64 {
+        self.clock.elapsed().as_millis() as u64
+    }
+
     fn refresh_fg(&mut self, hwnd: HWND) {
         self.fg.hwnd = hwnd.0 as isize;
         self.fg.process = process::info(hwnd);
+        self.watch_site();
         self.recompute_fg();
     }
 
     fn recompute_fg(&mut self) {
-        self.fg.resolved = self.config.resolve(&self.fg.process, None);
+        self.fg.resolved = self.config.resolve(&self.fg.process, self.tracker.site());
     }
 
-    fn context_info(&self, resolved: &Resolved, site: Option<&SiteInfo>) -> ContextInfo {
-        let name = |i: Option<usize>| i.map(|i| self.config.profiles[i].name.clone());
+    /// Starts or stops following the site of the window in front. Browsers are
+    /// only looked at while an enabled site profile could use the answer.
+    fn watch_site(&mut self) {
+        let watch = self.config.enabled
+            && self.config.has_site_profiles()
+            && is_browser(&self.fg.process.exe);
+        let same = self.tracker.window() == self.fg.hwnd && self.tracker.is_watching() == watch;
+        let now = self.now_ms();
+        self.tracker.focus(self.fg.hwnd, watch, now);
+        if !same {
+            self.title_watch = None; // unhook before hooking the next window
+            if watch {
+                self.title_watch = TitleWatcher::new(HWND(self.fg.hwnd as *mut _));
+            }
+        }
+        self.arm_site_timer();
+    }
+
+    /// One one-shot timer drives debounce, periodic recheck and timeout.
+    fn arm_site_timer(&mut self) {
+        if let Some(id) = self.site_timer.take() {
+            unsafe {
+                let _ = KillTimer(None, id);
+            }
+        }
+        if let Some(ms) = self.tracker.next_wake(self.now_ms()) {
+            let id = unsafe { SetTimer(None, 0, (ms as u32).max(10), None) };
+            if id != 0 {
+                self.site_timer = Some(id);
+            }
+        }
+    }
+
+    fn on_title_changed(&mut self) {
+        let now = self.now_ms();
+        self.tracker.title_changed(now);
+        self.arm_site_timer();
+    }
+
+    fn on_site_wake(&mut self) {
+        let now = self.now_ms();
+        let (ticket, lost) = self.tracker.poll(now);
+        if let (Some(t), Some(w)) = (ticket, &self.site_worker) {
+            w.send(SiteRequest::Track(t));
+        }
+        self.arm_site_timer();
+        if lost {
+            self.context_changed();
+        }
+    }
+
+    fn on_site_answers(&mut self) {
+        let answers: Vec<SiteAnswer> = match &self.site_worker {
+            Some(w) => w.answers.try_iter().collect(),
+            None => return,
+        };
+        for answer in answers {
+            match answer {
+                SiteAnswer::Track(ticket, site) => {
+                    let now = self.now_ms();
+                    if self.tracker.finish(ticket, site, now) {
+                        self.context_changed();
+                    }
+                }
+                SiteAnswer::Current(site) => self.emit(Event::CurrentSite(match site {
+                    Some(s) if s.path == "/" => Ok(s.host),
+                    Some(s) => Ok(format!("{}{}", s.host, s.path)),
+                    None => Err(
+                        "Não foi possível ler o endereço. Deixe o navegador visível, \
+                                 fora da tela cheia, e tente de novo."
+                            .into(),
+                    ),
+                })),
+            }
+        }
+        self.arm_site_timer();
+    }
+
+    fn read_current_site(&mut self) {
+        let browser = HWND(self.last_browser as *mut _);
+        let alive = self.last_browser != 0
+            && unsafe { IsWindow(browser) }.as_bool()
+            && is_browser(&process::exe_name(browser));
+        match &self.site_worker {
+            Some(w) if alive => w.send(SiteRequest::Current(self.last_browser)),
+            _ => self.emit(Event::CurrentSite(Err(
+                "Nenhum navegador foi usado desde que o Caxi abriu.".into(),
+            ))),
+        }
+    }
+
+    /// Everything that depends on the active profile, after it may have changed.
+    fn context_changed(&mut self) {
+        self.recompute_fg();
+        self.sync_hotkeys();
+        self.publish_context();
+        if self.scroll.is_none() {
+            return;
+        }
+        if !self.fg.resolved.enabled {
+            self.emit(Event::DisabledHere(self.published.active_profile().into()));
+            self.end_scroll();
+        } else if let Some(mut s) = self.scroll.take() {
+            if self.fg.resolved.settings.scroll != s.settings {
+                self.retune_scroll(&mut s, self.fg.resolved.settings.scroll.clone());
+            }
+            self.scroll = Some(s);
+            self.update_indicator();
+        }
+    }
+
+    /// Updates the "active profile" shown in the window and the tray. Caxi's
+    /// own windows and the shell keep the last outside context on display.
+    fn publish_context(&mut self) {
+        let hwnd = HWND(self.fg.hwnd as *mut _);
+        let mut pid = 0u32;
+        unsafe { GetWindowThreadProcessId(hwnd, Some(&mut pid)) };
+        let outside =
+            !hwnd.is_invalid() && pid != std::process::id() && !taskbar::is_shell_window(hwnd);
+        if outside {
+            self.external = Some((self.fg.process.clone(), self.tracker.site().cloned()));
+            if is_browser(&self.fg.process.exe) {
+                self.last_browser = self.fg.hwnd;
+            }
+            caxi_core::apps::remember_recent(&mut self.recent, &self.fg.process.exe, RECENT_APPS);
+        }
+        let Some((process, site)) = &self.external else {
+            return;
+        };
+        let info = self.context_info(process, site.as_ref());
+        if info != self.published {
+            self.published = info.clone();
+            self.refresh_tray();
+            self.emit(Event::Context(info));
+        }
+    }
+
+    fn context_info(&self, process: &ProcessInfo, site: Option<&SiteInfo>) -> ContextInfo {
+        let resolved = self.config.resolve(process, site);
+        let profile = |i: Option<usize>| i.map(|i| &self.config.profiles[i]);
+        let (app, web) = (
+            profile(resolved.app_profile),
+            profile(resolved.site_profile),
+        );
         ContextInfo {
-            app: self.fg.process.exe.clone(),
-            app_profile: name(resolved.app_profile),
+            app: process.exe.clone(),
+            app_profile: app.map(|p| p.name.clone()),
+            app_profile_id: app.map(|p| p.id.clone()),
             site: site.map(|s| s.host.clone()),
-            site_profile: name(resolved.site_profile),
+            site_profile: web.map(|p| p.name.clone()),
+            site_profile_id: web.map(|p| p.id.clone()),
+            recent: self.recent.clone(),
         }
     }
 
     fn on_foreground_changed(&mut self, hwnd: HWND) {
-        if hwnd.is_invalid() || hwnd.0 as isize == self.fg.hwnd {
+        // No window at all (everything minimised) is a context too: global.
+        if hwnd.0 as isize == self.fg.hwnd {
             return;
+        }
+        // Labels still being collected for the window just left are stale.
+        if let Phase::Scanning {
+            window: Some(w), ..
+        } = self.phase
+        {
+            if w != hwnd.0 as isize && !hwnd.is_invalid() && !taskbar::is_shell_window(hwnd) {
+                self.scan_seq += 1;
+                self.phase = Phase::Idle;
+                self.stop_timer_if_idle();
+            }
         }
         // Our own overlays never activate, so any change is a real one.
         self.refresh_fg(hwnd);
-        self.sync_hotkeys();
-        let info = self.context_info(&self.fg.resolved.clone(), None);
-        self.emit(Event::Context(info));
-        // With "exit on window switch" off, the mode must still not keep
-        // taking keys in an application where Caxi is disabled.
-        let site_may_enable = self.config.has_site_profiles() && is_browser(&self.fg.process.exe);
-        if !self.fg.resolved.enabled && !site_may_enable {
-            self.end_scroll();
-        }
         if let Some(s) = &self.scroll {
             if s.settings.exit_on_focus_change && s.hwnd != self.fg.hwnd {
                 self.end_scroll();
             }
         }
+        self.context_changed();
     }
 
     // ───────── hotkeys ─────────
@@ -1022,6 +1225,7 @@ impl Engine {
         self.phase = Phase::Scanning {
             seq,
             started: Instant::now(),
+            window: (kind == ScanKind::Window && !follow_up).then_some(req.target),
         };
         self.ensure_timer();
     }
@@ -1114,17 +1318,16 @@ impl Engine {
             }
         };
 
-        let process = self.fg.process.clone();
-        let resolved = self.config.resolve(&process, site.as_ref());
-        let info = self.context_info(&resolved, site.as_ref());
-        let label = info
-            .site_profile
-            .clone()
-            .or_else(|| info.app_profile.clone())
-            .unwrap_or_else(|| info.app.clone());
-        self.emit(Event::Context(info));
+        // A fresh read of this window is the best knowledge there is.
+        if request.need_site {
+            let now = self.now_ms();
+            self.tracker.observe(request.target, site, now);
+        }
+        self.context_changed();
+        let resolved = self.fg.resolved.clone();
         if !resolved.enabled {
-            self.emit(Event::DisabledHere(label));
+            let info = self.context_info(&self.fg.process, self.tracker.site());
+            self.emit(Event::DisabledHere(info.active_profile().into()));
             give_back_focus();
             return;
         }
@@ -1610,7 +1813,6 @@ impl Engine {
             probe_seq: 0,
             paused: guard.pause_reason(0),
             guard,
-            site: None,
             want_areas: false,
         });
         let need_site = self.config.has_site_profiles() && is_browser(&self.fg.process.exe);
@@ -1704,7 +1906,7 @@ impl Engine {
             if probe.done {
                 s.probe_inflight = false;
             }
-            let mut resolved_site: Option<Option<SiteInfo>> = None;
+            let mut found_site: Option<Option<SiteInfo>> = None;
             let now_ms = s.started.elapsed().as_millis() as u64;
             match probe.out {
                 ProbeOutput::Focus(focus) => {
@@ -1713,7 +1915,7 @@ impl Engine {
                 }
                 ProbeOutput::Context { site, target } => {
                     self.aim(&mut s, target);
-                    resolved_site = Some(site);
+                    found_site = Some(site);
                 }
                 ProbeOutput::Poll { focus, target } => {
                     if let Some(t) = target {
@@ -1731,9 +1933,13 @@ impl Engine {
                     }
                 }
             }
+            let window = s.hwnd;
             self.scroll = Some(s);
-            if let Some(site) = resolved_site {
-                self.apply_scroll_site(site);
+            if let Some(site) = found_site {
+                // A no-op unless this window's site is being followed.
+                let now = self.now_ms();
+                self.tracker.observe(window, site, now);
+                self.context_changed();
             }
             self.update_indicator();
         }
@@ -1778,33 +1984,12 @@ impl Engine {
                 .collect();
             update_scroll_bindings(&bindings);
         }
+        if settings.delivery != s.settings.delivery {
+            s.pattern = (settings.delivery == ScrollDelivery::UiaPattern).then(PatternWorker::new);
+        }
         s.guard.set_enabled(settings.pass_through_in_text_fields);
         s.settings = settings;
         self.sync_guard(s);
-    }
-
-    /// A site profile was detected: re-resolve and swap the scroll settings.
-    fn apply_scroll_site(&mut self, site: Option<SiteInfo>) {
-        let resolved = self.config.resolve(&self.fg.process, site.as_ref());
-        let info = self.context_info(&resolved, site.as_ref());
-        let label = info
-            .site_profile
-            .clone()
-            .or_else(|| info.app_profile.clone())
-            .unwrap_or_else(|| info.app.clone());
-        self.emit(Event::Context(info));
-        if !resolved.enabled {
-            self.emit(Event::DisabledHere(label));
-            self.end_scroll();
-            return;
-        }
-        if let Some(mut s) = self.scroll.take() {
-            s.site = site;
-            if resolved.settings.scroll != s.settings {
-                self.retune_scroll(&mut s, resolved.settings.scroll);
-            }
-            self.scroll = Some(s);
-        }
     }
 
     fn cycle_area(&self, s: &mut ScrollSession) {

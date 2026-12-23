@@ -17,6 +17,7 @@ pub struct Tray {
     icon: TrayIcon,
     on: Icon,
     off: Icon,
+    profile: MenuItem,
     open: MenuItem,
     toggle: CheckMenuItem,
     quit: MenuItem,
@@ -35,11 +36,20 @@ impl Tray {
         let (on, off) = (to_icon(on)?, to_icon(off)?);
 
         let menu = Menu::new();
+        // Information only, hence disabled.
+        let profile = MenuItem::new("Perfil ativo: Global", false, None);
         let open = MenuItem::new("Abrir configurações", true, None);
         let toggle = CheckMenuItem::new("Ativado", true, enabled, None);
         let quit = MenuItem::new("Sair do Caxi", true, None);
-        menu.append_items(&[&open, &toggle, &PredefinedMenuItem::separator(), &quit])
-            .map_err(|e| e.to_string())?;
+        menu.append_items(&[
+            &profile,
+            &PredefinedMenuItem::separator(),
+            &open,
+            &toggle,
+            &PredefinedMenuItem::separator(),
+            &quit,
+        ])
+        .map_err(|e| e.to_string())?;
 
         let icon = TrayIconBuilder::new()
             .with_menu(Box::new(menu))
@@ -52,6 +62,7 @@ impl Tray {
             icon,
             on,
             off,
+            profile,
             open,
             toggle,
             quit,
@@ -66,6 +77,12 @@ impl Tray {
             self.off.clone()
         }));
         let _ = self.icon.set_tooltip(Some(tooltip));
+    }
+
+    pub fn set_profile(&self, name: &str) {
+        // `&` marks a keyboard mnemonic in Win32 menus.
+        self.profile
+            .set_text(format!("Perfil ativo: {}", name.replace('&', "&&")));
     }
 
     /// Drains pending menu/click events. Call after each processed message.

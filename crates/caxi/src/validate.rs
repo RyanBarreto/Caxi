@@ -2,7 +2,9 @@
 //! Anything reported here blocks "Aplicar", so an invalid value can never
 //! reach the engine or the config file.
 
-use caxi_core::{validate_alphabet, Config, Hotkey, Matcher, Overrides, ScrollKeys, Settings};
+use caxi_core::{
+    parse_site_input, validate_alphabet, Config, Hotkey, Matcher, Overrides, ScrollKeys, Settings,
+};
 
 use crate::text;
 
@@ -53,8 +55,9 @@ pub fn problems(c: &Config) -> Vec<String> {
                 Matcher::App(_) => {
                     format!("{who}: informe o executável (por exemplo, chrome.exe).")
                 }
-                Matcher::Site(_) => {
-                    format!("{who}: informe o endereço do site (por exemplo, youtube.com).")
+                Matcher::Site(s) => {
+                    let why = parse_site_input(&s.host).err().map_or("", |e| e.message());
+                    format!("{who}: {why}")
                 }
             });
         }
