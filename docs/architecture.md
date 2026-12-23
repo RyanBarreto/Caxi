@@ -150,12 +150,20 @@ kind the most specific active profile wins (more label/path specificity).
   `QueryFullProcessImageNameW`, window class and title). Done on every
   foreground change through a WinEvent hook, which also re-registers the
   shortcuts of that profile (or unregisters them if Caxi is off there).
-* **Site identification:** only for browsers, only when a site profile exists,
-  and on a worker thread. The address field is found through UI Automation by
-  class `OmniboxViewViews` (Chromium family) or automation id `urlbar-input`
-  (Firefox), never by window title, then normalised by `SiteInfo::from_address`
-  (scheme/`www`/port/query stripped, non-addresses rejected). If the field
-  cannot be read the application profile is used.
+* **Site identification:** only for browsers, only while Caxi is on and a site
+  profile is enabled. The address bar is read through UI Automation
+  (`OmniboxViewViews` / `urlbar-input`), never the window title, and normalised
+  by `SiteInfo::from_address`. A field that is focused, hidden or missing means
+  "unknown", and the application profile applies.
+* **When it is read** (`core::context::SiteTracker`, pure and unit-tested): at
+  once on a window switch; 150 ms after the browser window's title changes (at
+  most 600 ms apart); and every 1 s as a fallback. A window switch forgets the
+  site immediately and late answers are discarded. A read without an answer for
+  3 s drops the site. Reads happen on one worker thread (`sitewatch`), which
+  caches the address element.
+* **Application picker:** `windows::apps` collects, `core::apps` merges,
+  searches and sorts. Loaded on demand; icons are loaded for visible rows and
+  kept in a cache of at most 256.
 * Global shortcuts cannot depend on the site (the OS registers them once), so
   site profiles inherit the browser's shortcuts; everything else is per site.
 * A browser extension was evaluated and not built: it needs a native-messaging

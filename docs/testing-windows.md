@@ -185,3 +185,37 @@ Automated tests cover the decision logic only; none of these has been run yet.
 - [ ] *Abrir a pasta* (Advanced page) opens Explorer on `%APPDATA%\Caxi`.
 - [ ] On a clean Windows install (or VM) without the Visual C++ Redistributable, the release `.exe` starts (static CRT).
 - [ ] `Get-FileHash` of the release `.exe` equals its line in `SHA256SUMS.txt`; `gh attestation verify` succeeds.
+
+## U. Caxi 2.0.5 (dynamic profiles) — **to be run on real Windows 10 and Windows 11**
+
+Nothing in this section has been run yet. Give the global, YouTube and VS Code profiles
+clearly different label colours and scroll speeds, and watch *Perfil ativo* in the tray menu.
+
+Activation
+- [ ] YouTube tab, then VS Code, then Notepad, then YouTube again: YouTube, VS Code, Global, YouTube.
+- [ ] Switch tabs with Ctrl+Tab and by mouse; type a new URL; Back and Forward.
+- [ ] Site that changes URL without reloading (YouTube video to home; GitHub folders).
+- [ ] Two browser windows on different sites: Alt+Tab between them.
+- [ ] Minimise, restore, close the browser; Win+D: no profile stays behind.
+- [ ] While typing in the address bar, and in F11/video full screen: browser or global profile.
+- [ ] Repeat the tab tests on Chrome, Edge, Firefox, Brave, Opera, Vivaldi and Chromium; note failures.
+- [ ] Switch tabs while scroll mode is on: speed and keys follow the new site.
+- [ ] Site profile with Caxi disabled: the label shortcut reaches the browser there and works again on other tabs.
+- [ ] Press the label shortcut immediately after switching tabs, many times: labels use the right colours.
+
+Application picker
+- [ ] Friendly names, icons and paths are shown; Chrome, VS Code, Discord, Steam and Notepad++ are found.
+- [ ] No duplicates; no obvious Windows internals.
+- [ ] *Procurar…* with a portable .exe and a shortcut: the program is **not** started.
+- [ ] Keyboard only: open, search, arrows, Enter, Esc, Tab.
+- [ ] Scroll the whole list quickly; reopen it 20 times: memory and handle count in Task Manager stay stable.
+
+Management and upgrade
+- [ ] Start 2.0.5 over a real 2.0.4 `config.toml` (keep a copy): all profiles load and behave.
+- [ ] *Usar site atual* after using a browser; also with the browser minimised (friendly error).
+- [ ] Duplicate, delete with confirmation, search, export, import.
+- [ ] 125 % and 150 % display scaling: the dialogs fit at the minimum window size.
+- [ ] No Caxi process activity growth with no site profile enabled (browser not inspected).
+- [ ] `%APPDATA%\\Caxi\\caxi.log` contains no address.
+- [ ] File properties show version 2.0.5.
+
