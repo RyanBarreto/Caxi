@@ -35,7 +35,7 @@ You do not need to know how to program, and you do not need a GitHub account.
 1. Open the [latest release](https://github.com/RyanBarreto/Caxi/releases/latest) page.
    (If GitHub shows a list of releases instead, open the one at the top: it is the newest.)
 2. Scroll down to the **Assets** section.
-3. Download the file named **`caxi-vX.X.X.exe`** (for example `caxi-v2.0.4.exe`).
+3. Download the file named **`caxi-vX.X.X.exe`** (for example `caxi-v2.0.5.exe`).
 4. Save it in a folder you will keep, such as `C:\Tools\Caxi`. If you plan to start Caxi
    with Windows, do not leave it in *Downloads* or on the Desktop, where it may get moved or deleted.
 5. Double-click the file to run it. A settings window opens and an icon appears in the system tray.
@@ -132,17 +132,34 @@ by themselves when a text field has the focus.
 
 ## Profiles per application and website
 
-In **Perfis** you can create, edit, duplicate, delete, import and export profiles. The
-priority is **site > application > global**, and a profile only overrides what you tick as
-*Personalizar*; everything else is inherited.
+**Create an application profile:** *Perfis* > **+ Adicionar perfil** > **Aplicativo**. Pick the
+program from the list (search by friendly or executable name), or use **Procurar…** to choose any
+`.exe`, including portable programs. Nothing is run. Customise it and click **Aplicar**.
 
-- A profile can change the appearance, the letters, the label size, the shortcuts, the
-  scroll speeds and behaviour, or turn Caxi off in that context.
-- **Application profiles** match the executable name (optionally the window title and class).
-- **Site profiles** match the address read from the browser's address bar through UI
-  Automation (Chrome, Edge, Firefox, Brave, Opera, Vivaldi...), never from the window title
-  alone. They work by domain (subdomains included) and path prefix (`reddit.com` + `/r/rust`).
-- Ready-made templates: File Explorer, Chrome, Edge, Firefox, YouTube, Reddit, GitHub.
+**Create a website profile:** **+ Adicionar perfil** > **Site**. Type or paste an address
+(`youtube.com`, `https://github.com/user`), or press **Usar site atual**. Choose the whole site or
+only that path and the pages below it, with or without subdomains. Click **Aplicar**.
+
+**Automatic activation:** profiles follow the window in front, and in browsers also tab switches and
+navigation. No restart and no manual selection. The active profile is shown in the settings window
+and in the tray menu.
+
+**Priority:** website with a path (the longest wins) > website by domain > application > global.
+Between equal targets, the first in the list wins and the list shows a warning.
+
+**Inheritance:** a profile changes only what you tick as *Personalizar*; the rest comes from the
+layers below. The global settings are never modified by a profile. At most one website profile
+applies at a time (two website profiles do not stack).
+
+**Browsers:** Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Chromium, LibreWolf, Zen, Waterfox and
+Arc are recognised. Detection was designed for Chromium-based browsers and Firefox and has **not yet
+been verified on real Windows in 2.0.5**; see [docs/testing-windows.md](docs/testing-windows.md).
+
+**Privacy of site detection:** the address bar is read through UI Automation only while a browser is
+in front and at least one website profile is enabled (or once, when you press *Usar site atual*).
+The address stays in memory: it is not logged, stored or sent anywhere. Only the rules you create
+are saved. A program picked from the list also saves its full path (for the icon) in
+`config.toml`; exported profile files leave it out.
 
 ## Compatibility and known limitations
 
@@ -153,15 +170,22 @@ priority is **site > application > global**, and a profile only overrides what y
 - Labels over the Windows Search flyout are best-effort and may be incomplete.
 - Windows of programs **run as administrator** cannot be read or controlled by a normal
   Caxi (a Windows limitation, UIPI).
-- Per-application shortcuts apply to **applications**, not **websites**: Windows registers one
-  global shortcut at a time and cannot tell which site you are on. Site profiles inherit the
-  browser profile's shortcuts.
-- Reading the address depends on the browser exposing its address bar to accessibility;
-  without it Caxi uses the application profile. There is no browser extension.
+- Per-application shortcuts apply to **applications**, not **websites**: website profiles inherit
+  the browser profile's global shortcuts.
+- Reading the address depends on the browser exposing its address bar to accessibility. When it
+  is hidden (full screen, kiosk or app mode) or while you are typing in it, Caxi uses the
+  application profile. There is no browser extension.
+- A tab switch is normally noticed within a fraction of a second; a page that changes its address
+  without changing its title can take about 1 s.
+- Text typed into the address bar and left there without pressing Enter may be read as the current
+  address until you press Esc.
+- While website profiles are enabled, browsers switch on their accessibility support, which can
+  cost them some memory and CPU.
 - The automatic scroll pause in text fields is checked about every 0.5 s. When scroll mode starts, and whenever Caxi cannot tell what has the focus, keys pass through to the application until a confirmed answer arrives. Right after you click into a text field, a mode key can still be consumed for up to ~0.5 s.
 - The preview inside the settings window uses the egui font (exact colours and opacities,
   slightly different glyphs); *Testar na tela* shows the real result.
-- UWP apps appear as `ApplicationFrameHost.exe` for profile purposes.
+- UWP apps appear as `ApplicationFrameHost.exe` for profile purposes, and Microsoft Store apps
+  may be missing from the application list until they are open.
 - Some applications do not expose their elements well to accessibility tools and may be
   only partly labelled. See [docs/compatibility.md](docs/compatibility.md) and, if you find
   one, please open an issue with the *App compatibility report* template.
@@ -199,7 +223,7 @@ cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
 ```
 
 On Windows, `scripts\build-local.ps1` checks the prerequisites, runs all of the above except
-`cargo audit` and writes `dist\caxi-v2.0.4.exe` with its SHA-256:
+`cargo audit` and writes `dist\caxi-v2.0.5.exe` with its SHA-256:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
@@ -261,8 +285,8 @@ A full review is in [docs/security-audit.md](docs/security-audit.md).
 Each release includes `SHA256SUMS.txt`. Compare the hash of the file you downloaded with it.
 
 ```powershell
-Get-FileHash .\caxi-v2.0.4.exe -Algorithm SHA256
-# compare the Hash value with the line for caxi-v2.0.4.exe in SHA256SUMS.txt
+Get-FileHash .\caxi-v2.0.5.exe -Algorithm SHA256
+# compare the Hash value with the line for caxi-v2.0.5.exe in SHA256SUMS.txt
 ```
 
 Releases are built from the tagged source by GitHub Actions, which also publishes a signed
@@ -270,7 +294,7 @@ build-provenance attestation. If you have the [GitHub CLI](https://cli.github.co
 check that the file really came from this repository's workflow:
 
 ```powershell
-gh attestation verify .\caxi-v2.0.4.exe --repo RyanBarreto/Caxi
+gh attestation verify .\caxi-v2.0.5.exe --repo RyanBarreto/Caxi
 ```
 
 A matching hash proves the file is the one the maintainers published; it does not by itself
