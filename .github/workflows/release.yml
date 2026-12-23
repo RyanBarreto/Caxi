@@ -1,6 +1,6 @@
 name: Release
 
-# Official builds. Push a tag such as v2.0.4 (it must match the version in
+# Official builds. Push a tag such as v2.0.5 (it must match the version in
 # Cargo.toml) and this workflow builds caxi.exe from that exact commit on a
 # GitHub-hosted Windows runner, computes SHA-256 checksums, creates a signed
 # build-provenance attestation, and prepares a DRAFT release for the
