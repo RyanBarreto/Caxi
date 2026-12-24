@@ -218,3 +218,7 @@ A Linux/X11 backend would be a sibling crate offering the same `Command`/`Event`
 surface (AT-SPI2 for discovery and actions, `XGrabKey` for the hotkey, an
 override-redirect window for the overlay). Wayland is substantially harder (no
 global key grabs, restricted overlays and input injection).
+
+## Internationalization (2.0.6)
+
+`caxi-core::i18n` holds the embedded TOML catalogs (TOML because `toml` is already a dependency), the language list and `Message` (key plus parameters, rendered when shown). The current language is one atomic value read by the GUI and engine threads. Only detection is Windows-specific (`caxi-windows::locale`). A missing key falls back to English, then to the key. Logs stay in English.

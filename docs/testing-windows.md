@@ -219,3 +219,17 @@ Management and upgrade
 - [ ] `%APPDATA%\\Caxi\\caxi.log` contains no address.
 - [ ] File properties show version 2.0.5.
 
+## V. Caxi 2.0.6 (languages) — **to be run on real Windows 10 and Windows 11**
+
+- [ ] First start with Windows in pt-BR, pt-PT, en-US, en-GB, es-ES, es-MX and an unsupported language (fr-FR).
+- [ ] Change the Windows display language, sign in again: "auto" follows it; a manual choice does not.
+- [ ] Switch among the three languages with the keyboard only (Tab, Enter, arrows/Tab, Enter).
+- [ ] After switching: every page, the tray menu and tooltip, the last action and pending warnings change.
+- [ ] Every page, the add-profile dialogs and a profile editor in each language, light and dark, at 100/125/150/200 % scaling and at the minimum window size: nothing cut or overlapping.
+- [ ] Scroll indicator, including the paused states, in each language.
+- [ ] Import/export dialogs: translated title and filter (the dialog buttons follow Windows).
+- [ ] Start over a real 2.0.5 `config.toml` (keep a copy): profiles and settings intact.
+- [ ] Automatic profile switching never changes the language.
+- [ ] "Restore all settings" returns the language to automatic.
+- [ ] Hints, scrolling, shortcuts, autostart and taskbar labels work as in 2.0.5.
+- [ ] File properties show version 2.0.6.

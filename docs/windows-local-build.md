@@ -1,4 +1,4 @@
-# Compilar o Caxi 2.0.5 localmente no Windows (Rust MSVC)
+# Compilar o Caxi 2.0.6 localmente no Windows (Rust MSVC)
 
 Este guia gera o `caxi.exe` na sua máquina com a mesma toolchain usada pelo
 workflow de release (`x86_64-pc-windows-msvc`, runtime C estático). Nada aqui
@@ -34,12 +34,12 @@ empacotadores/ofuscação.
 
 ## 2. Obter e conferir o código
 
-1. Extraia `caxi-source-v2.0.5.zip` em uma pasta curta, por exemplo
-   `C:\src\caxi-source-v2.0.5`.
+1. Extraia `caxi-source-v2.0.6.zip` em uma pasta curta, por exemplo
+   `C:\src\caxi-source-v2.0.6`.
 2. Compare o hash do ZIP com o informado no checklist de entrega:
 
    ```powershell
-   Get-FileHash .\caxi-source-v2.0.5.zip -Algorithm SHA256
+   Get-FileHash .\caxi-source-v2.0.6.zip -Algorithm SHA256
    ```
 
 ## 3. Verificar, testar e compilar
@@ -57,7 +57,7 @@ O `-ExecutionPolicy Bypass` vale só para esse processo. O script:
 2. executa `fmt --check`, `clippy`, `test` e `build --release`, com `--locked` e
    alvo MSVC explícito, parando no primeiro erro;
 3. confere que o `.exe` é x64 e não depende de `VCRUNTIME140.dll`;
-4. copia o resultado para `dist\caxi-v2.0.5.exe`, gera `dist\SHA256SUMS.txt`
+4. copia o resultado para `dist\caxi-v2.0.6.exe`, gera `dist\SHA256SUMS.txt`
    (somente do executável) e mostra versão, tamanho e SHA-256.
 
 Tudo fica registrado em `build-local-log.txt` (contém caminhos locais; revise
@@ -71,7 +71,7 @@ diferir do hash do release, gerado em outra máquina.
 Opcional, no "Developer PowerShell for VS":
 
 ```powershell
-dumpbin /dependents .\dist\caxi-v2.0.5.exe
+dumpbin /dependents .\dist\caxi-v2.0.6.exe
 ```
 
 Esperado: somente DLLs do Windows.
@@ -91,7 +91,7 @@ Esperado: somente DLLs do Windows.
 * Para varrer um arquivo manualmente (uma varredura local, sem envio):
 
   ```powershell
-  Start-MpScan -ScanType CustomScan -ScanPath "C:\src\caxi-source-v2.0.5\dist\caxi-v2.0.5.exe"
+  Start-MpScan -ScanType CustomScan -ScanPath "C:\src\caxi-source-v2.0.6\dist\caxi-v2.0.6.exe"
   ```
 
 * O Windows pode enviar amostras automaticamente à Microsoft, conforme a opção
