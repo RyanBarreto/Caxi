@@ -1,5 +1,21 @@
 # Changelog
 
+## [2.0.6] - Internationalization and language support
+
+Pre-alpha. Not yet tested on real Windows.
+
+### Added
+- Interface in Português (Brasil), English (United States) and Español: window, tray, file dialog titles and filters, scroll indicator, warnings and errors.
+- Automatic detection of the Windows display language; manual choice under *General → Language*, applied without restarting.
+- `language` setting (`auto`, `pt-BR`, `en-US`, `es`). 2.0.5 files load unchanged.
+- `docs/TRANSLATING.md` and checks that keep catalogs and code in step.
+
+### Changed
+- Long row labels in the settings window wrap instead of being cut with "…".
+- The scroll indicator widens to fit longer text.
+- Messages that stay on screen follow a change of language.
+- The decimal separator of the scroll indicator follows the language.
+
 ## [2.0.5] - Dynamic profiles and application picker
 
 Pre-alpha. Not yet tested on real Windows.
