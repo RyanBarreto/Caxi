@@ -1,7 +1,8 @@
 //! Forms used twice: for the global profile (edit values directly) and for
 //! app/site profiles (each option can inherit or override).
 
-use caxi_core::scroll::SPEED_NAMES;
+use caxi_core::i18n::{tr, tr_args};
+use caxi_core::scroll::SPEED_NAME_KEYS;
 use caxi_core::{Appearance, Overrides, ScrollDelivery, Settings};
 use eframe::egui::{self, RichText, Ui};
 
@@ -54,18 +55,16 @@ pub fn appearance_form(ui: &mut Ui, form: &mut Form, preview_request: &mut Optio
     ui.add_space(4.0);
     ui.horizontal(|ui| {
         if ui
-            .button("Testar na tela")
-            .on_hover_text(
-                "Mostra etiquetas de exemplo sobre a sua área de trabalho por alguns segundos.",
-            )
+            .button(tr("appearance.test"))
+            .on_hover_text(tr("appearance.test_tooltip"))
             .clicked()
         {
             *preview_request = Some(eff.clone());
         }
         let reset = if form.is_override() {
-            "Herdar tudo do global"
+            tr("appearance.inherit_all")
         } else {
-            "Restaurar aparência padrão"
+            tr("appearance.reset")
         };
         if ui.button(reset).clicked() {
             match form {
@@ -75,64 +74,64 @@ pub fn appearance_form(ui: &mut Ui, form: &mut Form, preview_request: &mut Optio
         }
     });
 
-    section(ui, "Cores");
+    section(ui, tr("appearance.colors"));
     row(
         ui,
-        "Cor de fundo",
+        tr("appearance.bg_color"),
         t!(form, appearance.bg_color),
         |c| c.to_hex(),
         color_field,
     );
     row(
         ui,
-        "Opacidade do fundo",
+        tr("appearance.bg_opacity"),
         t!(form, appearance.bg_opacity),
         |v| format!("{v}%"),
         percent_slider,
     );
     row(
         ui,
-        "Cor das letras",
+        tr("appearance.text_color"),
         t!(form, appearance.text_color),
         |c| c.to_hex(),
         color_field,
     );
     row(
         ui,
-        "Opacidade das letras",
+        tr("appearance.text_opacity"),
         t!(form, appearance.text_opacity),
         |v| format!("{v}%"),
         percent_slider,
     );
-    hint(ui, "O fundo pode ficar quase transparente (0%) e as letras continuam visíveis; as duas opacidades são independentes.");
+    hint(ui, tr("appearance.opacity_hint"));
 
-    section(ui, "Borda");
+    section(ui, tr("appearance.border"));
     row(
         ui,
-        "Mostrar borda",
+        tr("appearance.border_show"),
         t!(form, appearance.border_enabled),
         |v| yes_no(*v),
-        |ui, v| bool_switch(ui, v, "Ativada"),
+        |ui, v| bool_switch(ui, v, tr("common.enabled")),
     );
     row(
         ui,
-        "Cor da borda",
+        tr("appearance.border_color"),
         t!(form, appearance.border_color),
         |c| c.to_hex(),
         color_field,
     );
     row(
         ui,
-        "Opacidade da borda",
+        tr("appearance.border_opacity"),
         t!(form, appearance.border_opacity),
         |v| format!("{v}%"),
         percent_slider,
     );
 
-    section(ui, "Tamanho e forma");
+    section(ui, tr("appearance.size_shape"));
     row(
         ui,
-        "Tamanho da fonte",
+        tr("appearance.font_size"),
         t!(form, appearance.font_size),
         |v| format!("{v} px"),
         |ui, v| {
@@ -141,7 +140,7 @@ pub fn appearance_form(ui: &mut Ui, form: &mut Form, preview_request: &mut Optio
     );
     row(
         ui,
-        "Espessura da fonte",
+        tr("appearance.font_weight"),
         t!(form, appearance.font_weight),
         |v| weight_name(*v),
         |ui, v| {
@@ -153,7 +152,7 @@ pub fn appearance_form(ui: &mut Ui, form: &mut Form, preview_request: &mut Optio
     );
     row(
         ui,
-        "Tamanho da etiqueta (margem interna)",
+        tr("appearance.padding"),
         t!(form, appearance.label_padding),
         |v| format!("{v} px"),
         |ui, v| {
@@ -162,7 +161,7 @@ pub fn appearance_form(ui: &mut Ui, form: &mut Form, preview_request: &mut Optio
     );
     row(
         ui,
-        "Arredondamento dos cantos",
+        tr("appearance.radius"),
         t!(form, appearance.corner_radius),
         |v| format!("{v} px"),
         |ui, v| {
@@ -174,7 +173,7 @@ pub fn appearance_form(ui: &mut Ui, form: &mut Form, preview_request: &mut Optio
 pub fn alphabet_form(ui: &mut Ui, form: &mut Form) {
     row(
         ui,
-        "Letras das etiquetas",
+        tr("letters.label"),
         t!(form, alphabet),
         |v| v.clone(),
         |ui, v| {
@@ -191,48 +190,45 @@ pub fn alphabet_form(ui: &mut Ui, form: &mut Form) {
             let sample = caxi_core::generate_labels(&clean, 12)
                 .join("  ")
                 .to_uppercase();
-            hint(ui, &format!("Primeiras etiquetas: {sample}"));
+            hint(ui, &tr_args("letters.first", &[("sample", &sample)]));
         }
         Err(e) => {
             ui.label(
-                RichText::new(text::alphabet_error(&e))
+                RichText::new(text::alphabet_error(&e).text())
                     .small()
                     .color(err(ui)),
             );
         }
     }
-    hint(
-        ui,
-        "Dica: letras da linha central do teclado (ASDFGHJKL) são as mais rápidas de alcançar.",
-    );
+    hint(ui, tr("letters.tip"));
 }
 
 pub fn shortcuts_form(ui: &mut Ui, sx: &mut Sx, form: &mut Form, show_global_keys: bool) {
-    section(ui, "Atalhos globais");
+    section(ui, tr("shortcuts.global"));
     if show_global_keys {
         row(
             ui,
-            "Mostrar etiquetas",
+            tr("shortcuts.show_labels"),
             t!(form, hint_hotkey),
             |v| v.to_string(),
             |ui, v| hotkey_field(ui, sx, "hint", v),
         );
         row(
             ui,
-            "Etiquetas da barra de tarefas",
+            tr("shortcuts.taskbar_labels"),
             t!(form, taskbar_hotkey),
             |v| v.to_string(),
             |ui, v| hotkey_field(ui, sx, "taskbar", v),
         );
         row(
             ui,
-            "Ativar/desativar rolagem",
+            tr("shortcuts.toggle_scroll"),
             t!(form, scroll_toggle_hotkey),
             |v| v.to_string(),
             |ui, v| hotkey_field(ui, sx, "scroll", v),
         );
     } else {
-        hint(ui, "Perfis de site herdam os atalhos globais do navegador: o Windows registra um atalho global por vez, sem saber em qual site você está. Use um perfil do aplicativo para mudá-los.");
+        hint(ui, tr("shortcuts.site_inherits"));
     }
     if show_global_keys {
         let e = form.effective();
@@ -240,53 +236,57 @@ pub fn shortcuts_form(ui: &mut Ui, sx: &mut Sx, form: &mut Form, show_global_key
             .iter()
             .any(|h| h.may_conflict_with_altgr())
         {
-            ui.label(RichText::new(text::ALTGR_WARNING).small().color(warn(ui)));
+            ui.label(
+                RichText::new(tr("hotkey.altgr_warning"))
+                    .small()
+                    .color(warn(ui)),
+            );
         }
     }
-    section(ui, "Teclas do modo de rolagem");
+    section(ui, tr("shortcuts.scroll_keys"));
     row(
         ui,
-        "Teclas de rolagem",
+        tr("shortcuts.scroll_keys_row"),
         t!(form, scroll.keys),
         |k| format!("{} {} {} {}", k.down, k.up, k.left, k.right),
         |ui, k| {
             egui::Grid::new(ui.scope_id().with("scroll-keys"))
                 .num_columns(2)
                 .show(ui, |ui| {
-                    ui.label("Para baixo");
+                    ui.label(tr("shortcuts.down"));
                     key_field(ui, sx, "k-down", &mut k.down);
                     ui.end_row();
-                    ui.label("Para cima");
+                    ui.label(tr("shortcuts.up"));
                     key_field(ui, sx, "k-up", &mut k.up);
                     ui.end_row();
-                    ui.label("Para a esquerda");
+                    ui.label(tr("shortcuts.left"));
                     key_field(ui, sx, "k-left", &mut k.left);
                     ui.end_row();
-                    ui.label("Para a direita");
+                    ui.label(tr("shortcuts.right"));
                     key_field(ui, sx, "k-right", &mut k.right);
                     ui.end_row();
-                    for (i, name) in SPEED_NAMES.iter().enumerate() {
-                        ui.label(format!("Velocidade {name}"));
+                    for (i, key) in SPEED_NAME_KEYS.iter().enumerate() {
+                        ui.label(tr_args("shortcuts.speed", &[("speed", tr(key))]));
                         key_field(ui, sx, &format!("k-speed{i}"), &mut k.speeds[i]);
                         ui.end_row();
                     }
-                    ui.label("Próxima área de rolagem");
+                    ui.label(tr("shortcuts.next_area"));
                     key_field(ui, sx, "k-area", &mut k.next_area);
                     ui.end_row();
-                    ui.label("Sair do modo de rolagem");
+                    ui.label(tr("shortcuts.exit"));
                     key_field(ui, sx, "k-exit", &mut k.exit);
                     ui.end_row();
                 });
         },
     );
-    hint(ui, "As teclas de rolagem só valem enquanto o modo está ativo e são ignoradas com Ctrl, Alt, Shift ou Win pressionados.");
+    hint(ui, tr("shortcuts.scroll_keys_hint"));
 }
 
 pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
-    section(ui, "Velocidades");
+    section(ui, tr("scroll.speeds"));
     row(
         ui,
-        "Multiplicadores (lenta … muito rápida)",
+        tr("scroll.multipliers"),
         t!(form, scroll.speeds),
         |s| format!("{}× {}× {}× {}×", s[0], s[1], s[2], s[3]),
         |ui, s| {
@@ -297,37 +297,37 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
                         .range(0.1..=20.0)
                         .suffix("×"),
                 )
-                .on_hover_text(SPEED_NAMES[i]);
+                .on_hover_text(tr(SPEED_NAME_KEYS[i]));
             }
         },
     );
     row(
         ui,
-        "Velocidade ao iniciar",
+        tr("scroll.start_speed"),
         t!(form, scroll.default_speed),
-        |v| SPEED_NAMES[(*v as usize).min(3)].to_string(),
+        |v| tr(SPEED_NAME_KEYS[(*v as usize).min(3)]).to_string(),
         |ui, v| {
             egui::ComboBox::from_id_salt(ui.scope_id().with("default-speed"))
-                .selected_text(SPEED_NAMES[(*v as usize).min(3)])
+                .selected_text(tr(SPEED_NAME_KEYS[(*v as usize).min(3)]))
                 .show_ui(ui, |ui| {
-                    for (i, n) in SPEED_NAMES.iter().enumerate() {
-                        ui.selectable_value(v, i as u8, *n);
+                    for (i, key) in SPEED_NAME_KEYS.iter().enumerate() {
+                        ui.selectable_value(v, i as u8, tr(key));
                     }
                 });
         },
     );
     row(
         ui,
-        "Sensibilidade",
+        tr("scroll.sensitivity"),
         t!(form, scroll.sensitivity),
-        |v| format!("{v:.1} cliques/s"),
+        |v| tr_args("scroll.sensitivity_value", &[("value", &format!("{v:.1}"))]),
         |ui, v| {
-            ui.add(egui::Slider::new(v, 1.0..=40.0).suffix(" cliques da roda/s"));
+            ui.add(egui::Slider::new(v, 1.0..=40.0).suffix(tr("scroll.sensitivity_suffix")));
         },
     );
     row(
         ui,
-        "Velocidade máxima",
+        tr("scroll.max_speed"),
         t!(form, scroll.max_speed),
         |v| format!("{v:.1}×"),
         |ui, v| {
@@ -335,24 +335,24 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
         },
     );
 
-    section(ui, "Comportamento");
+    section(ui, tr("scroll.behavior"));
     row(
         ui,
-        "Rolagem suave",
+        tr("scroll.smooth"),
         t!(form, scroll.smooth),
         |v| yes_no(*v),
-        |ui, v| bool_switch(ui, v, "Ativada"),
+        |ui, v| bool_switch(ui, v, tr("common.enabled")),
     );
     row(
         ui,
-        "Aceleração progressiva",
+        tr("scroll.acceleration"),
         t!(form, scroll.acceleration),
         |v| yes_no(*v),
-        |ui, v| bool_switch(ui, v, "Ativada"),
+        |ui, v| bool_switch(ui, v, tr("common.enabled")),
     );
     row(
         ui,
-        "Tempo até a velocidade máxima",
+        tr("scroll.accel_time"),
         t!(form, scroll.accel_time_ms),
         |v| format!("{v} ms"),
         |ui, v| {
@@ -361,17 +361,17 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
     );
     row(
         ui,
-        "Rolagem vertical",
+        tr("scroll.vertical"),
         t!(form, scroll.vertical),
         |v| yes_no(*v),
-        |ui, v| bool_switch(ui, v, "Ativada"),
+        |ui, v| bool_switch(ui, v, tr("common.enabled")),
     );
     row(
         ui,
-        "Rolagem horizontal",
+        tr("scroll.horizontal"),
         t!(form, scroll.horizontal),
         |v| yes_no(*v),
-        |ui, v| bool_switch(ui, v, "Ativada"),
+        |ui, v| bool_switch(ui, v, tr("common.enabled")),
     );
     // The effective values decide what is enabled (a profile inherits the rest).
     let eff_scroll = form.effective().scroll;
@@ -379,26 +379,24 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
     let auto_hide = eff_scroll.auto_hide_indicator;
     row(
         ui,
-        "Indicador de velocidade",
+        tr("scroll.indicator"),
         t!(form, scroll.show_indicator),
         |v| yes_no(*v),
-        |ui, v| bool_switch(ui, v, "Mostrar"),
+        |ui, v| bool_switch(ui, v, tr("common.show")),
     );
     row(
         ui,
-        "Ocultação automática",
+        tr("scroll.auto_hide"),
         t!(form, scroll.auto_hide_indicator),
         |v| yes_no(*v),
         |ui, v| {
             ui.add_enabled_ui(show_ind, |ui| {
                 ui.vertical(|ui| {
-                    ui.checkbox(v, "Ocultar automaticamente o indicador de rolagem");
+                    ui.checkbox(v, tr("scroll.auto_hide_check"));
                     ui.label(
-                        egui::RichText::new(
-                            "Oculta o indicador após alguns segundos, mantendo o modo de rolagem ativo.",
-                        )
-                        .small()
-                        .weak(),
+                        egui::RichText::new(tr("scroll.auto_hide_hint"))
+                            .small()
+                            .weak(),
                     );
                 });
             });
@@ -406,7 +404,7 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
     );
     row(
         ui,
-        "Tempo de exibição",
+        tr("scroll.display_time"),
         t!(form, scroll.indicator_duration_ms),
         |v| format!("{} s", *v / 1000),
         |ui, v| {
@@ -421,7 +419,7 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
                             caxi_core::scroll::MIN_INDICATOR_DURATION_MS / 1000
                                 ..=caxi_core::scroll::MAX_INDICATOR_DURATION_MS / 1000,
                         )
-                        .suffix(" segundos"),
+                        .suffix(tr("scroll.seconds_suffix")),
                 );
                 if r.changed() {
                     *v = secs * 1000;
@@ -431,24 +429,24 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
     );
     row(
         ui,
-        "Sair ao trocar de janela",
+        tr("scroll.exit_on_switch"),
         t!(form, scroll.exit_on_focus_change),
         |v| yes_no(*v),
-        |ui, v| bool_switch(ui, v, "Sim"),
+        |ui, v| bool_switch(ui, v, tr("common.yes_switch")),
     );
     row(
         ui,
-        "Pausar ao digitar em campos de texto",
+        tr("scroll.pause_typing"),
         t!(form, scroll.pass_through_in_text_fields),
         |v| yes_no(*v),
-        |ui, v| bool_switch(ui, v, "Sim"),
+        |ui, v| bool_switch(ui, v, tr("common.yes_switch")),
     );
-    hint(ui, "Segurar a tecla rola continuamente; soltar interrompe na hora. Dá para trocar a velocidade (1–4) sem sair do modo. Com a pausa ativada, se o Caxi não conseguir identificar o campo em foco, as teclas passam para o aplicativo.");
+    hint(ui, tr("scroll.hold_hint"));
 
-    section(ui, "Como a rolagem é enviada");
+    section(ui, tr("scroll.delivery"));
     row(
         ui,
-        "Método",
+        tr("scroll.method"),
         t!(form, scroll.delivery),
         |d| delivery_name(*d).to_string(),
         |ui, v| {
@@ -465,30 +463,30 @@ pub fn scroll_form(ui: &mut Ui, form: &mut Form) {
                 });
         },
     );
-    hint(ui, "Roda por mensagem (padrão) não move o mouse. Se algum programa não rolar, tente “Roda real” (move o ponteiro) ou “Acessibilidade” (passos maiores).");
+    hint(ui, tr("scroll.method_hint"));
 }
 
 fn yes_no(b: bool) -> String {
-    if b { "sim" } else { "não" }.into()
+    tr(if b { "common.yes" } else { "common.no" }).into()
 }
 
 pub fn weight_name(w: u16) -> String {
-    match w {
-        0..=199 => "Fina",
-        200..=399 => "Leve",
-        400..=499 => "Normal",
-        500..=599 => "Média",
-        600..=699 => "Seminegrito",
-        700..=799 => "Negrito",
-        _ => "Extranegrito",
-    }
+    tr(match w {
+        0..=199 => "weight.thin",
+        200..=399 => "weight.light",
+        400..=499 => "weight.normal",
+        500..=599 => "weight.medium",
+        600..=699 => "weight.semibold",
+        700..=799 => "weight.bold",
+        _ => "weight.extrabold",
+    })
     .into()
 }
 
 fn delivery_name(d: ScrollDelivery) -> &'static str {
-    match d {
-        ScrollDelivery::WheelMessage => "Roda por mensagem (sem mover o mouse)",
-        ScrollDelivery::WheelInput => "Roda real (move o ponteiro)",
-        ScrollDelivery::UiaPattern => "Acessibilidade (ScrollPattern)",
-    }
+    tr(match d {
+        ScrollDelivery::WheelMessage => "scroll.method_message",
+        ScrollDelivery::WheelInput => "scroll.method_input",
+        ScrollDelivery::UiaPattern => "scroll.method_uia",
+    })
 }

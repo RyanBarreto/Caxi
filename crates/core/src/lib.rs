@@ -12,6 +12,7 @@ pub mod context;
 pub mod element;
 pub mod hints;
 pub mod hotkey;
+pub mod i18n;
 pub mod profile;
 pub mod raster;
 pub mod scroll;
@@ -31,6 +32,7 @@ pub use hints::{
     MIN_ALPHABET_LEN,
 };
 pub use hotkey::{Hotkey, HotkeyError, Key};
+pub use i18n::{Language, LanguagePreference, Message};
 pub use profile::{
     is_browser, normalize_exe, parse_site_input, AppMatch, Matcher, ProcessInfo, Profile, Resolved,
     SiteError, SiteInfo, SiteMatch,

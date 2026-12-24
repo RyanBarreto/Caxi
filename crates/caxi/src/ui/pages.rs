@@ -1,5 +1,7 @@
 //! The pages of the settings window.
 
+use caxi_core::i18n::{tr, tr_args};
+use caxi_core::{Language, LanguagePreference};
 use eframe::egui::{self, Color32, RichText, Ui};
 
 use super::forms::{alphabet_form, appearance_form, scroll_form, shortcuts_form, Form};
@@ -15,24 +17,26 @@ pub(super) fn title(ui: &mut Ui, t: &str, subtitle: &str) {
     ui.add_space(6.0);
 }
 
-const KIND_NAMES: [&str; 3] = [
-    "mostrar etiquetas",
-    "etiquetas da barra de tarefas",
-    "ativar a rolagem",
+/// Per hotkey: "press X to …" and the name of the action.
+const KINDS: [(&str, &str); 3] = [
+    ("general.press_hint", "hotkey.kind_hint"),
+    ("general.press_taskbar", "hotkey.kind_taskbar"),
+    ("general.press_scroll", "hotkey.kind_scroll"),
 ];
 
 impl CaxiApp {
     // ───────────── Geral ─────────────
 
     pub fn page_general(&mut self, ui: &mut Ui) {
-        title(ui, "Geral", "Navegação universal pelo teclado.");
+        title(ui, tr("nav.general"), tr("general.subtitle"));
 
         let mut dismiss = false;
         for n in &self.notices {
-            ui.label(RichText::new(format!("Aviso: {n}")).color(warn(ui)).small());
+            let text = tr_args("general.notice", &[("text", &n.text())]);
+            ui.label(RichText::new(text).color(warn(ui)).small());
             dismiss = true;
         }
-        if dismiss && ui.small_button("Dispensar avisos").clicked() {
+        if dismiss && ui.small_button(tr("general.dismiss_notices")).clicked() {
             self.notices.clear();
         }
 
@@ -40,113 +44,148 @@ impl CaxiApp {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
                 let (label, color) = if self.enabled {
-                    ("Ativo", ok(ui))
+                    (tr("status.active"), ok(ui))
                 } else {
-                    ("Desativado", Color32::GRAY)
+                    (tr("status.disabled"), Color32::GRAY)
                 };
                 ui.label(RichText::new("•").color(color).size(22.0));
                 ui.label(RichText::new(label).size(20.0).strong());
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let b = if self.enabled { "Desativar" } else { "Ativar" };
+                    let b = if self.enabled {
+                        tr("general.disable")
+                    } else {
+                        tr("general.enable")
+                    };
                     if ui.button(b).clicked() {
                         self.send(caxi_windows::Command::SetEnabled(!self.enabled));
                     }
                 });
             });
             if self.enabled {
-                for (i, name) in KIND_NAMES.iter().enumerate() {
+                for (i, (press, action)) in KINDS.iter().enumerate() {
                     match (&self.active_hotkeys[i], &self.hotkey_problems[i]) {
                         (Some(h), _) => {
-                            ui.label(format!("Pressione {h} para {name}."));
+                            ui.label(tr_args(press, &[("hotkey", &h.to_string())]));
                         }
                         (None, Some(p)) => {
-                            ui.label(RichText::new(p).color(err(ui)));
+                            ui.label(RichText::new(p.text()).color(err(ui)));
                         }
                         (None, None) => {
-                            ui.label(
-                                RichText::new(format!("Atalho para {name}: registrando…")).weak(),
-                            );
+                            let text = tr_args("general.registering", &[("action", tr(action))]);
+                            ui.label(RichText::new(text).weak());
                         }
                     }
                 }
             } else {
-                ui.label(RichText::new("Os atalhos estão liberados para outros programas.").weak());
+                ui.label(RichText::new(tr("general.released")).weak());
             }
             if self.scroll_active {
-                ui.label(RichText::new("Modo de rolagem ativo.").color(ok(ui)));
+                ui.label(RichText::new(tr("general.scroll_active")).color(ok(ui)));
             }
             if let Some(c) = &self.context {
-                let mut t = format!("Contexto: {}", if c.app.is_empty() { "—" } else { &c.app });
-                if let Some(s) = &c.site {
-                    t.push_str(&format!(" · {s}"));
-                }
+                let app = if c.app.is_empty() { "—" } else { &c.app };
                 let profile = c.site_profile.as_ref().or(c.app_profile.as_ref());
-                t.push_str(&format!(
-                    " · perfil: {}",
-                    profile.map_or("global", |s| s.as_str())
-                ));
+                let profile = profile.map_or_else(|| tr("general.context_global"), |s| s.as_str());
+                let t = match &c.site {
+                    Some(site) => tr_args(
+                        "general.context_site",
+                        &[("app", app), ("site", site), ("profile", profile)],
+                    ),
+                    None => tr_args("general.context", &[("app", app), ("profile", profile)]),
+                };
                 ui.label(RichText::new(t).small().weak());
             }
             if let Some((is_ok, msg)) = &self.last_result {
                 ui.label(
-                    RichText::new(format!("Última ação: {msg}"))
+                    RichText::new(tr_args("general.last_action", &[("message", &msg.text())]))
                         .color(if *is_ok { ok(ui) } else { warn(ui) })
                         .small(),
                 );
             }
         });
 
-        section(ui, "Letras das etiquetas (perfil global)");
+        self.language_section(ui);
+
+        section(ui, tr("general.letters_section"));
         alphabet_form(ui, &mut Form::Direct(&mut self.draft.global));
 
-        section(ui, "Inicialização");
+        section(ui, tr("general.startup_section"));
         let mut auto = self.saved.start_with_windows;
-        if ui
-            .checkbox(
-                &mut auto,
-                "Iniciar o Caxi com o Windows (na bandeja, sem abrir a janela)",
-            )
-            .changed()
-        {
+        if ui.checkbox(&mut auto, tr("general.autostart")).changed() {
             self.set_autostart(auto);
         }
         if let Some(e) = &self.autostart_error {
-            ui.label(RichText::new(e).color(err(ui)).small());
+            ui.label(RichText::new(e.text()).color(err(ui)).small());
         }
 
         ui.add_space(14.0);
         ui.separator();
         ui.horizontal(|ui| {
             let hide = if self.tray_available {
-                "Ocultar na bandeja"
+                tr("general.hide_tray")
             } else {
-                "Minimizar"
+                tr("general.minimize")
             };
             let ctx = ui.ctx().clone();
             if ui.button(hide).clicked() {
                 self.hide_or_minimize(&ctx);
             }
-            if ui.button("Encerrar Caxi").clicked() {
+            if ui.button(tr("general.quit")).clicked() {
                 self.quit_app(&ctx);
             }
         });
         hint(
             ui,
             if self.tray_available {
-                "Fechar a janela mantém o Caxi em execução na bandeja do sistema."
+                tr("general.close_keeps_running")
             } else {
-                "Bandeja do sistema indisponível: fechar a janela apenas a minimiza."
+                tr("general.no_tray")
             },
         );
+    }
+
+    /// Manual choice of language. Takes effect at once, without "Apply".
+    fn language_section(&mut self, ui: &mut Ui) {
+        let title = section(ui, tr("language.label"));
+        let auto = match self.detected_language {
+            Some(l) => tr_args(
+                "language.automatic_detected",
+                &[("language", l.native_name())],
+            ),
+            None => tr("language.automatic").to_string(),
+        };
+        let mut choice = self.saved.language;
+        let selected = match choice {
+            LanguagePreference::Auto => auto.clone(),
+            LanguagePreference::Fixed(l) => l.native_name().to_string(),
+        };
+        let width = ui.available_width().min(340.0);
+        egui::ComboBox::from_id_salt("language")
+            .width(width)
+            .selected_text(selected)
+            .show_ui(ui, |ui| {
+                ui.selectable_value(&mut choice, LanguagePreference::Auto, auto);
+                for l in Language::all() {
+                    let fixed = LanguagePreference::Fixed(l);
+                    ui.selectable_value(&mut choice, fixed, l.native_name());
+                }
+            })
+            .response
+            .labelled_by(title.id);
+        hint(ui, tr("language.hint"));
+        if choice != self.saved.language {
+            self.set_language_preference(choice);
+            ui.ctx().request_repaint();
+        }
     }
 
     // ───────────── Aparência / Atalhos / Rolagem (perfil global) ─────────────
 
     pub fn page_appearance(&mut self, ui: &mut Ui) {
-        title(ui, "Aparência", "Tema da janela de configurações e aparência das etiquetas. As etiquetas valem para o perfil global; perfis podem mudar isso em Perfis.");
+        title(ui, tr("nav.appearance"), tr("appearance.subtitle"));
         self.theme_section(ui);
         ui.add_space(6.0);
-        ui.heading("Etiquetas");
+        ui.heading(tr("appearance.labels"));
         appearance_form(
             ui,
             &mut Form::Direct(&mut self.draft.global),
@@ -156,18 +195,14 @@ impl CaxiApp {
 
     /// "Tema da interface": independent of the hint-label colours below.
     fn theme_section(&mut self, ui: &mut Ui) {
-        ui.heading("Tema da interface");
+        ui.heading(tr("appearance.theme"));
         let mut mode = self.draft.theme;
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             for m in caxi_core::ThemeMode::ALL {
-                ui.radio_value(&mut mode, m, m.label());
+                ui.radio_value(&mut mode, m, tr(m.label_key()));
             }
         });
-        ui.label(
-            RichText::new("Muda só esta janela; as cores das etiquetas não são afetadas.")
-                .small()
-                .weak(),
-        );
+        ui.label(RichText::new(tr("appearance.theme_hint")).small().weak());
         if mode != self.draft.theme {
             let ctx = ui.ctx().clone();
             self.set_theme(&ctx, mode);
@@ -175,11 +210,7 @@ impl CaxiApp {
     }
 
     pub fn page_shortcuts(&mut self, ui: &mut Ui) {
-        title(
-            ui,
-            "Atalhos",
-            "Combinações globais e teclas do modo de rolagem.",
-        );
+        title(ui, tr("nav.shortcuts"), tr("shortcuts.subtitle"));
         shortcuts_form(
             ui,
             &mut self.sx,
@@ -189,66 +220,57 @@ impl CaxiApp {
     }
 
     pub fn page_scroll(&mut self, ui: &mut Ui) {
-        title(
-            ui,
-            "Rolagem",
-            "Role páginas, documentos e listas sem o mouse.",
-        );
+        title(ui, tr("nav.scroll"), tr("scroll.subtitle"));
         let key = self.draft.global.scroll_toggle_hotkey;
-        hint(ui, &format!(
-            "Pressione {key} para entrar no modo de rolagem. Depois use as teclas configuradas em Atalhos (padrão: J K H L, velocidades 1–4, Esc para sair)."
-        ));
+        hint(
+            ui,
+            &tr_args("scroll.intro", &[("hotkey", &key.to_string())]),
+        );
         scroll_form(ui, &mut Form::Direct(&mut self.draft.global));
     }
 
     // ───────────── Integração com Windows ─────────────
 
     pub fn page_windows(&mut self, ui: &mut Ui) {
-        title(
-            ui,
-            "Integração com Windows",
-            "Barra de tarefas, menus do sistema e bandeja.",
-        );
-        section(ui, "Barra de tarefas");
+        title(ui, tr("nav.windows"), tr("windows.subtitle"));
+        section(ui, tr("windows.taskbar"));
         ui.checkbox(
             &mut self.draft.include_taskbar,
-            "Incluir a barra de tarefas nas etiquetas da janela ativa",
+            tr("windows.include_taskbar"),
         );
-        ui.checkbox(&mut self.draft.taskbar_follow_up, "Etiquetar automaticamente o menu aberto (ícones ocultos, configurações rápidas, pesquisa…)");
-        hint(ui, "O atalho exclusivo da barra de tarefas (Atalhos) funciona com qualquer programa em primeiro plano e mostra o botão Iniciar, a pesquisa, apps fixados e abertos, ícones da bandeja, relógio, configurações rápidas, notificações e Visão de tarefas.");
-        hint(ui, "O Caxi não etiqueta o Menu Iniciar: depois de abri-lo (inclusive pelo botão Iniciar etiquetado), use a navegação nativa do Windows pelo teclado.");
-        hint(ui, "Barra com ocultação automática: o Caxi a revela com Win+T e devolve o foco ao cancelar. Há uma barra por monitor quando o Windows está configurado assim; todas são etiquetadas.");
-        hint(ui, "Dica: mantenha Shift pressionado ao completar uma etiqueta para clicar com o botão direito (por exemplo, no menu de contexto de um ícone da bandeja).");
+        ui.checkbox(&mut self.draft.taskbar_follow_up, tr("windows.follow_up"));
+        hint(ui, tr("windows.taskbar_hint"));
+        hint(ui, tr("windows.start_menu_hint"));
+        hint(ui, tr("windows.auto_hide_hint"));
+        hint(ui, tr("windows.shift_tip"));
 
-        section(ui, "Compatibilidade");
+        section(ui, tr("windows.compatibility"));
         ui.checkbox(
             &mut self.draft.synthetic_click_fallback,
-            "Usar clique real do mouse como último recurso",
+            tr("windows.real_click"),
         );
-        hint(ui, "Por padrão o Caxi só usa recursos de acessibilidade (Invoke, Toggle, Select…) e foco. Esta opção move o ponteiro e envia um clique real quando nada mais funciona. Não funciona em janelas executadas como administrador.");
+        hint(ui, tr("windows.real_click_hint"));
 
-        section(ui, "Bandeja do sistema");
+        section(ui, tr("windows.tray"));
         ui.label(if self.tray_available {
-            RichText::new("Ícone da bandeja ativo.").color(ok(ui))
+            RichText::new(tr("windows.tray_on")).color(ok(ui))
         } else {
-            RichText::new("Ícone da bandeja indisponível: a janela só é minimizada ao fechar.")
-                .color(warn(ui))
+            RichText::new(tr("windows.tray_off")).color(warn(ui))
         });
-        hint(ui, "O Caxi não exige privilégios de administrador. Janelas de programas executados como administrador não podem ser lidas por um programa comum (limitação do Windows).");
+        hint(ui, tr("windows.admin_hint"));
     }
 
     // ───────────── Avançado ─────────────
 
     pub fn page_advanced(&mut self, ui: &mut Ui) {
-        title(ui, "Avançado", "");
-        section(ui, "Arquivos");
-        ui.label(format!("Configuração: {}", self.store.path().display()));
+        title(ui, tr("nav.advanced"), "");
+        section(ui, tr("advanced.files"));
+        let path = self.store.path().display().to_string();
+        ui.label(tr_args("advanced.config", &[("path", &path)]));
         if let Some(dir) = self.store.path().parent() {
-            ui.label(format!(
-                "Registro (log): {}",
-                dir.join("caxi.log").display()
-            ));
-            if ui.button("Abrir a pasta").clicked() {
+            let log = dir.join("caxi.log").display().to_string();
+            ui.label(tr_args("advanced.log", &[("path", &log)]));
+            if ui.button(tr("advanced.open_folder")).clicked() {
                 // Absolute path so a stray explorer.exe next to Caxi or in the
                 // current directory can never be picked up instead.
                 let windir = std::env::var_os("SystemRoot").unwrap_or_else(|| "C:\\Windows".into());
@@ -256,24 +278,21 @@ impl CaxiApp {
                 let _ = std::process::Command::new(explorer).arg(dir).spawn();
             }
         }
-        hint(ui, "As configurações antigas do Clickless são importadas automaticamente na primeira execução; os arquivos antigos nunca são apagados.");
+        hint(ui, tr("advanced.clickless_hint"));
 
-        section(ui, "Restaurar");
+        section(ui, tr("advanced.restore"));
         if !self.confirm_reset {
-            if ui
-                .button("Restaurar todas as configurações ao padrão…")
-                .clicked()
-            {
+            if ui.button(tr("advanced.restore_all")).clicked() {
                 self.confirm_reset = true;
             }
         } else {
-            ui.label(RichText::new("Isto apaga todos os perfis e volta tudo ao padrão (a inicialização com o Windows é mantida).").color(warn(ui)));
+            ui.label(RichText::new(tr("advanced.restore_warning")).color(warn(ui)));
             ui.horizontal(|ui| {
-                if ui.button("Sim, restaurar").clicked() {
+                if ui.button(tr("advanced.restore_confirm")).clicked() {
                     self.confirm_reset = false;
                     self.reset_everything();
                 }
-                if ui.button("Cancelar").clicked() {
+                if ui.button(tr("common.cancel")).clicked() {
                     self.confirm_reset = false;
                 }
             });
@@ -283,29 +302,32 @@ impl CaxiApp {
     // ───────────── Sobre ─────────────
 
     pub fn page_about(&mut self, ui: &mut Ui) {
-        title(ui, "Sobre", "");
+        title(ui, tr("nav.about"), "");
         ui.horizontal(|ui| {
             ui.image((self.logo.id(), egui::vec2(72.0, 72.0)));
             ui.vertical(|ui| {
                 ui.label(RichText::new("Caxi").strong().size(26.0));
-                ui.label(format!("Versão {}", env!("CARGO_PKG_VERSION")));
-                ui.label(RichText::new("Navegação universal pelo teclado para o Windows.").weak());
+                ui.label(tr_args(
+                    "about.version",
+                    &[("version", env!("CARGO_PKG_VERSION"))],
+                ));
+                ui.label(RichText::new(tr("about.tagline")).weak());
             });
         });
         ui.add_space(10.0);
-        ui.label("Mostra etiquetas curtas sobre botões, links, abas e menus de qualquer programa (inclusive a barra de tarefas) e permite rolar páginas — tudo sem o mouse.");
-        hint(ui, "Não coleta dados, não usa a rede e não precisa de privilégios de administrador. Licença MIT.");
-        section(ui, "Atalhos padrão");
+        ui.label(tr("about.description"));
+        hint(ui, tr("about.privacy"));
+        section(ui, tr("about.default_shortcuts"));
         let g = &self.saved.global;
         for (what, k) in [
-            ("Mostrar etiquetas", g.hint_hotkey.to_string()),
-            (
-                "Etiquetas da barra de tarefas",
-                g.taskbar_hotkey.to_string(),
-            ),
-            ("Modo de rolagem", g.scroll_toggle_hotkey.to_string()),
+            ("shortcuts.show_labels", g.hint_hotkey),
+            ("shortcuts.taskbar_labels", g.taskbar_hotkey),
+            ("about.scroll_mode", g.scroll_toggle_hotkey),
         ] {
-            ui.label(format!("{what}: {k}"));
+            ui.label(tr_args(
+                "about.shortcut_line",
+                &[("action", tr(what)), ("hotkey", &k.to_string())],
+            ));
         }
     }
 }

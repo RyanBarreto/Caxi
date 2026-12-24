@@ -2,6 +2,7 @@
 //! import/export. Pure logic; the Windows backend supplies [`ProcessInfo`] and
 //! [`SiteInfo`].
 
+use crate::i18n::{translate, Language, Message};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -162,15 +163,13 @@ pub enum SiteError {
 }
 
 impl SiteError {
-    /// Message shown to the user (the interface is in Portuguese).
-    pub fn message(&self) -> &'static str {
-        match self {
-            SiteError::Empty => "Digite o endereço do site, por exemplo youtube.com.",
-            SiteError::NotWeb => "Só é possível criar perfis para sites (http ou https).",
-            SiteError::Invalid => {
-                "Esse endereço não parece um site. Exemplos: youtube.com ou github.com/usuario."
-            }
-        }
+    /// The explanation shown to the user.
+    pub fn message(&self) -> Message {
+        Message::new(match self {
+            SiteError::Empty => "site.empty",
+            SiteError::NotWeb => "site.not_web",
+            SiteError::Invalid => "site.invalid",
+        })
     }
 }
 
@@ -378,11 +377,13 @@ impl Profile {
         }
     }
 
-    /// A copy with a fresh id and a "(cópia)" suffix.
-    pub fn duplicate(&self) -> Self {
+    /// A copy with a fresh id, named "… (copy)" in `language`.
+    pub fn duplicate(&self, language: Language) -> Self {
         Self {
             id: new_id(),
-            name: format!("{} (cópia)", self.name),
+            name: Message::new("profiles.copy_name")
+                .arg("name", &self.name)
+                .render(language),
             ..self.clone()
         }
     }
@@ -396,9 +397,12 @@ impl Profile {
 }
 
 /// Templates offered by "Adicionar a partir de modelo".
-pub fn templates() -> Vec<Profile> {
+pub fn templates(language: Language) -> Vec<Profile> {
     vec![
-        Profile::new_app("Explorador de Arquivos", "explorer.exe"),
+        Profile::new_app(
+            translate(language, "template.file_explorer"),
+            "explorer.exe",
+        ),
         Profile::new_app("Google Chrome", "chrome.exe"),
         Profile::new_app("Microsoft Edge", "msedge.exe"),
         Profile::new_app("Firefox", "firefox.exe"),
@@ -517,32 +521,33 @@ pub fn export_profiles(profiles: &[&Profile]) -> String {
 pub fn import_profiles(
     text: &str,
     existing_names: &[String],
-) -> Result<(Vec<Profile>, Vec<String>), String> {
-    let b: Bundle = toml::from_str(text).map_err(|e| format!("arquivo inválido: {e}"))?;
+    language: Language,
+) -> Result<(Vec<Profile>, Vec<Message>), Message> {
+    let b: Bundle =
+        toml::from_str(text).map_err(|e| Message::new("import.invalid_file").arg("error", e))?;
     if b.caxi_profiles == 0 {
-        return Err("este arquivo não é uma exportação de perfis do Caxi".into());
+        return Err(Message::new("import.not_export"));
     }
     let mut out: Vec<Profile> = Vec::new();
     let mut notes = Vec::new();
     for mut p in b.profiles {
         if !p.matcher_is_complete() {
-            notes.push(format!(
-                "\"{}\" ignorado: faltam dados de identificação",
-                p.name
-            ));
+            notes.push(Message::new("import.skipped").arg("name", &p.name));
             continue;
         }
         p.id = new_id();
-        notes.extend(p.overrides.repair(&p.name));
+        notes.extend(p.overrides.repair(&Message::raw(&p.name)));
         let mut name = p.name.trim().to_string();
         if name.is_empty() {
-            name = "Perfil importado".into();
+            name = translate(language, "import.default_name").into();
         }
         let taken = |n: &str, out: &[Profile]| {
             existing_names.iter().any(|e| e == n) || out.iter().any(|o| o.name == n)
         };
         if taken(&name, &out) {
-            let base = format!("{name} (importado)");
+            let base = Message::new("import.renamed")
+                .arg("name", &name)
+                .render(language);
             let mut candidate = base.clone();
             let mut i = 2;
             while taken(&candidate, &out) {
@@ -555,7 +560,7 @@ pub fn import_profiles(
         out.push(p);
     }
     if out.is_empty() && notes.is_empty() {
-        return Err("o arquivo não contém perfis".into());
+        return Err(Message::new("import.no_profiles"));
     }
     Ok((out, notes))
 }
@@ -756,7 +761,7 @@ mod tests {
     #[test]
     fn duplicate_gets_new_id_and_name() {
         let p = Profile::new_app("A", "a.exe");
-        let d = p.duplicate();
+        let d = p.duplicate(Language::PT_BR);
         assert_ne!(p.id, d.id);
         assert_eq!(d.name, "A (cópia)");
         assert_eq!(d.matcher, p.matcher);
@@ -773,7 +778,7 @@ mod tests {
         let ps = profiles();
         let refs: Vec<&Profile> = ps.iter().collect();
         let text = export_profiles(&refs);
-        let (back, notes) = import_profiles(&text, &[]).unwrap();
+        let (back, notes) = import_profiles(&text, &[], Language::PT_BR).unwrap();
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(back.len(), 3);
         for (a, b) in ps.iter().zip(&back) {
@@ -788,12 +793,13 @@ mod tests {
     fn import_renames_duplicates_and_rejects_garbage() {
         let ps = profiles();
         let text = export_profiles(&[&ps[0]]);
-        let (back, _) = import_profiles(&text, &["Chrome".to_string()]).unwrap();
+        let (back, _) = import_profiles(&text, &["Chrome".to_string()], Language::PT_BR).unwrap();
         assert_eq!(back[0].name, "Chrome (importado)");
-        let (again, _) = import_profiles(&export_profiles(&[&ps[0], &ps[0]]), &[]).unwrap();
+        let (again, _) =
+            import_profiles(&export_profiles(&[&ps[0], &ps[0]]), &[], Language::PT_BR).unwrap();
         assert_ne!(again[0].name, again[1].name);
-        assert!(import_profiles("isto não é toml [", &[]).is_err());
-        assert!(import_profiles("alphabet = \"asdf\"", &[]).is_err());
+        assert!(import_profiles("isto não é toml [", &[], Language::PT_BR).is_err());
+        assert!(import_profiles("alphabet = \"asdf\"", &[], Language::PT_BR).is_err());
     }
 
     #[test]
@@ -811,10 +817,12 @@ name = "Sem alvo"
 [profiles.matcher.app]
 exe = ""
 "#;
-        let (p, notes) = import_profiles(text, &[]).unwrap();
+        let (p, notes) = import_profiles(text, &[], Language::PT_BR).unwrap();
         assert_eq!(p.len(), 1);
         assert_eq!(p[0].overrides.appearance.bg_opacity, Some(100));
-        assert!(notes.iter().any(|n| n.contains("Sem alvo")));
+        assert!(notes
+            .iter()
+            .any(|n| n.render(Language::PT_BR).contains("Sem alvo")));
     }
 
     #[test]

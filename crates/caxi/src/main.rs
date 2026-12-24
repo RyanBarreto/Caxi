@@ -22,7 +22,8 @@ mod ui;
 fn main() -> eframe::Result {
     use std::sync::Arc;
 
-    use caxi_windows::{autostart::BACKGROUND_ARG, instance};
+    use caxi_core::{i18n, Language};
+    use caxi_windows::{autostart::BACKGROUND_ARG, instance, locale};
     use eframe::egui::{IconData, ViewportBuilder};
 
     caxi_windows::ensure_dpi_awareness();
@@ -45,8 +46,19 @@ fn main() -> eframe::Result {
 
     let legacy = settings::legacy_config_path();
     let (store, notices) = settings::ConfigStore::load(config_path, Some(&legacy));
+    // Before the engine exists, so the tray is built in the right language.
+    // Windows is asked at every start; a manual choice takes priority.
+    let detected = locale::detect();
+    let language = store.get().language.resolve(detected);
+    i18n::set_language(language);
+    log::info!(
+        "interface language: {} (Windows: {})",
+        language.tag(),
+        detected.map_or("unsupported or unknown", |l| l.tag())
+    );
+    // The log is technical and stays in English.
     for n in &notices {
-        log::warn!("config: {n}");
+        log::warn!("config: {}", n.render(Language::EN_US));
     }
     let store = Arc::new(store);
 
@@ -69,7 +81,7 @@ fn main() -> eframe::Result {
     let result = eframe::run_native(
         "Caxi",
         options,
-        Box::new(move |cc| Ok(Box::new(app::CaxiApp::new(cc, store, notices)?))),
+        Box::new(move |cc| Ok(Box::new(app::CaxiApp::new(cc, store, notices, detected)?))),
     );
     log::info!("Caxi exiting");
     result

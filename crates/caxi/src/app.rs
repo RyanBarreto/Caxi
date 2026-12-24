@@ -6,7 +6,8 @@ use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver};
 use std::sync::Arc;
 
-use caxi_core::{Appearance, Config, Hotkey};
+use caxi_core::i18n::{self, tr, tr_args};
+use caxi_core::{Appearance, Config, Hotkey, Language, LanguagePreference, Message};
 use caxi_windows::{
     autostart, spawn, Command, ContextInfo, EngineHandle, Event, HotkeyKind, TrayIconImage,
     UiBridge,
@@ -37,24 +38,24 @@ pub enum Page {
 
 impl Page {
     const ALL: [(Page, &'static str); 8] = [
-        (Page::General, "Geral"),
-        (Page::Appearance, "Aparência"),
-        (Page::Shortcuts, "Atalhos"),
-        (Page::Scroll, "Rolagem"),
-        (Page::Profiles, "Perfis"),
-        (Page::Windows, "Integração com Windows"),
-        (Page::Advanced, "Avançado"),
-        (Page::About, "Sobre"),
+        (Page::General, "nav.general"),
+        (Page::Appearance, "nav.appearance"),
+        (Page::Shortcuts, "nav.shortcuts"),
+        (Page::Scroll, "nav.scroll"),
+        (Page::Profiles, "nav.profiles"),
+        (Page::Windows, "nav.windows"),
+        (Page::Advanced, "nav.advanced"),
+        (Page::About, "nav.about"),
     ];
 }
 
 /// Result of a file dialog that ran on its own thread.
 pub enum DialogOutcome {
     /// Text of the chosen file, or a message if it could not be read.
-    Imported(Result<String, String>),
-    Exported(Result<PathBuf, String>),
+    Imported(Result<String, Message>),
+    Exported(Result<PathBuf, Message>),
     /// Program chosen with "Procurar…" in the application picker.
-    Program(Result<caxi_core::AppEntry, String>),
+    Program(Result<caxi_core::AppEntry, Message>),
     Cancelled,
 }
 
@@ -76,22 +77,24 @@ pub struct CaxiApp {
     pub wizard: Option<Wizard>,
     pub icons: Icons,
     /// Answer to "Usar site atual".
-    pub current_site: Option<Result<String, String>>,
+    pub current_site: Option<Result<String, Message>>,
     pub sx: Sx,
     pub preview_request: Option<Appearance>,
 
     pub enabled: bool,
     pub active_hotkeys: [Option<Hotkey>; 3],
-    pub hotkey_problems: [Option<String>; 3],
+    pub hotkey_problems: [Option<Message>; 3],
     pub tray_available: bool,
-    pub last_result: Option<(bool, String)>,
+    pub last_result: Option<(bool, Message)>,
     pub context: Option<ContextInfo>,
     pub scroll_active: bool,
 
-    pub notices: Vec<String>,
-    pub save_error: Option<String>,
-    pub autostart_error: Option<String>,
-    pub profile_message: Option<(bool, String)>,
+    pub notices: Vec<Message>,
+    pub save_error: Option<Message>,
+    pub autostart_error: Option<Message>,
+    pub profile_message: Option<(bool, Message)>,
+    /// Language Windows asked for when Caxi started (`None`: unsupported or unknown).
+    pub detected_language: Option<Language>,
     pub dialog: Option<Receiver<DialogOutcome>>,
 
     window_hidden: bool,
@@ -110,7 +113,8 @@ impl CaxiApp {
     pub fn new(
         cc: &eframe::CreationContext<'_>,
         store: Arc<ConfigStore>,
-        notices: Vec<String>,
+        notices: Vec<Message>,
+        detected_language: Option<Language>,
     ) -> Result<Self, String> {
         let cfg = store.get();
         theme::apply(&cc.egui_ctx, cfg.theme);
@@ -174,6 +178,7 @@ impl CaxiApp {
             save_error: None,
             autostart_error: None,
             profile_message: None,
+            detected_language,
             dialog: None,
             window_hidden: false,
             quitting: false,
@@ -192,7 +197,7 @@ impl CaxiApp {
         self.draft != self.saved
     }
 
-    pub fn problems(&self) -> Vec<String> {
+    pub fn problems(&self) -> Vec<Message> {
         validate::problems(&self.draft)
     }
 
@@ -210,10 +215,25 @@ impl CaxiApp {
                 c.enabled = enabled;
             })
             .err()
-            .map(|e| format!("Não foi possível salvar as configurações: {e}"));
+            .map(|e| Message::new("error.save").arg("error", e));
         self.saved = self.store.get();
         self.draft = self.saved.clone();
         self.send(Command::ApplyConfig(Box::new(self.saved.clone())));
+        self.sync_language();
+    }
+
+    /// Saves the language choice and applies it at once, everywhere.
+    pub fn set_language_preference(&mut self, choice: LanguagePreference) {
+        self.save_now(|c| c.language = choice);
+        self.sync_language();
+    }
+
+    fn sync_language(&mut self) {
+        let wanted = self.saved.language.resolve(self.detected_language);
+        if wanted != i18n::language() {
+            i18n::set_language(wanted);
+            self.send(Command::LanguageChanged);
+        }
     }
 
     pub fn discard(&mut self) {
@@ -235,7 +255,7 @@ impl CaxiApp {
             .store
             .update(|c| change(c))
             .err()
-            .map(|e| format!("Não foi possível salvar as configurações: {e}"));
+            .map(|e| Message::new("error.save").arg("error", e));
     }
 
     /// Switches the interface theme at once and remembers the choice.
@@ -251,10 +271,12 @@ impl CaxiApp {
                 self.save_now(|c| c.start_with_windows = on);
             }
             Err(e) => {
-                self.autostart_error = Some(format!(
-                    "Não foi possível {} a inicialização automática: {e}",
-                    if on { "ativar" } else { "desativar" }
-                ));
+                let key = if on {
+                    "error.autostart_on"
+                } else {
+                    "error.autostart_off"
+                };
+                self.autostart_error = Some(Message::new(key).arg("error", e));
             }
         }
     }
@@ -322,10 +344,10 @@ impl CaxiApp {
                     self.active_hotkeys[kind as usize] = active;
                     self.hotkey_problems[kind as usize] = Some(if in_use {
                         text::hotkey_in_use(&attempted)
-                    } else if reason.contains("outra função") {
-                        format!("O atalho {attempted} já é usado por outra função do Caxi.")
+                    } else if reason.key() == "hotkey.used_by_caxi" {
+                        reason
                     } else {
-                        text::hotkey_failed(&attempted, &reason)
+                        text::hotkey_failed(&attempted, reason)
                     });
                     if let Some(prev) = active {
                         self.revert_hotkey(kind, prev);
@@ -347,26 +369,28 @@ impl CaxiApp {
                 Event::OpenSettings => self.show_window(ctx),
                 Event::QuitRequested => self.quit(ctx),
                 Event::Activated { name, method } => {
-                    self.last_result = Some((true, format!("\"{name}\" acionado ({method})")));
+                    let message = Message::new("result.activated")
+                        .arg("name", name)
+                        .msg("method", method.message());
+                    self.last_result = Some((true, message));
                 }
                 Event::ActivationFailed { name, reason } => {
-                    self.last_result = Some((
-                        false,
-                        format!("Não foi possível acionar \"{name}\": {reason}"),
-                    ));
+                    let message = Message::new("result.activation_failed")
+                        .arg("name", name)
+                        .msg("reason", reason);
+                    self.last_result = Some((false, message));
                 }
                 Event::NothingFound => {
-                    self.last_result = Some((false, "Nenhum elemento clicável encontrado.".into()));
+                    self.last_result = Some((false, Message::new("result.nothing_found")));
                 }
                 Event::ScanFailed(why) => {
-                    self.last_result =
-                        Some((false, format!("Não foi possível ler a janela: {why}")));
+                    let message = Message::new("result.scan_failed").msg("reason", why);
+                    self.last_result = Some((false, message));
                 }
                 Event::DisabledHere(who) => {
-                    self.last_result = Some((
-                        false,
-                        format!("O Caxi está desativado neste contexto (perfil “{who}”)."),
-                    ));
+                    let who = who.unwrap_or_else(|| tr("common.global").to_string());
+                    let message = Message::new("result.disabled_here").arg("profile", who);
+                    self.last_result = Some((false, message));
                 }
                 Event::Context(info) => self.context = Some(info),
                 Event::ScrollMode(on) => self.scroll_active = on,
@@ -385,8 +409,8 @@ impl CaxiApp {
                     DialogOutcome::Imported(Err(e)) => self.profile_message = Some((false, e)),
                     DialogOutcome::Exported(Err(e)) => self.profile_message = Some((false, e)),
                     DialogOutcome::Exported(Ok(p)) => {
-                        self.profile_message =
-                            Some((true, format!("Perfis exportados para {}", p.display())));
+                        let message = Message::new("profiles.exported").arg("path", p.display());
+                        self.profile_message = Some((true, message));
                     }
                     DialogOutcome::Imported(Ok(txt)) => self.import_text(&txt),
                     DialogOutcome::Program(Ok(app)) => self.program_chosen(app),
@@ -400,23 +424,26 @@ impl CaxiApp {
 
     fn import_text(&mut self, txt: &str) {
         let names: Vec<String> = self.draft.profiles.iter().map(|p| p.name.clone()).collect();
-        match caxi_core::profile::import_profiles(txt, &names) {
+        match caxi_core::profile::import_profiles(txt, &names, i18n::language()) {
             Ok((profiles, notes)) => {
                 let n = profiles.len();
                 self.draft.profiles.extend(profiles);
-                let extra = if notes.is_empty() {
-                    String::new()
-                } else {
-                    format!(" ({})", notes.join("; "))
+                let key = match (n == 1, notes.is_empty()) {
+                    (true, true) => "profiles.imported_one",
+                    (false, true) => "profiles.imported_other",
+                    (true, false) => "profiles.imported_one_notes",
+                    (false, false) => "profiles.imported_other_notes",
                 };
-                self.profile_message = Some((
-                    true,
-                    format!(
-                        "{n} perfil(is) importado(s){extra}. Clique em Aplicar para ativá-los."
-                    ),
-                ));
+                let mut message = Message::new(key).arg("count", n);
+                if !notes.is_empty() {
+                    message = message.list("notes", notes);
+                }
+                self.profile_message = Some((true, message));
             }
-            Err(e) => self.profile_message = Some((false, format!("Importação falhou: {e}"))),
+            Err(e) => {
+                let message = Message::new("profiles.import_failed").msg("error", e);
+                self.profile_message = Some((false, message));
+            }
         }
     }
 
@@ -429,9 +456,9 @@ impl CaxiApp {
             ui.vertical(|ui| {
                 ui.label(RichText::new("Caxi").strong().size(20.0));
                 let (txt, col) = if self.enabled {
-                    ("Ativo", ok(ui))
+                    (tr("status.active"), ok(ui))
                 } else {
-                    ("Desativado", Color32::GRAY)
+                    (tr("status.disabled"), Color32::GRAY)
                 };
                 ui.label(RichText::new(format!("• {txt}")).small().color(col));
             });
@@ -439,10 +466,11 @@ impl CaxiApp {
         let active = self
             .context
             .as_ref()
-            .map_or("Global", |c| c.active_profile());
+            .and_then(|c| c.active_profile())
+            .unwrap_or_else(|| tr("common.global"));
         ui.add(
             egui::Label::new(
-                RichText::new(format!("Perfil ativo: {active}"))
+                RichText::new(tr_args("nav.active_profile", &[("profile", active)]))
                     .small()
                     .weak(),
             )
@@ -450,7 +478,7 @@ impl CaxiApp {
         );
         ui.add_space(10.0);
         for (page, name) in Page::ALL {
-            let label = RichText::new(name).size(14.5);
+            let label = RichText::new(tr(name)).size(14.5);
             if ui.selectable_label(self.page == page, label).clicked() {
                 self.sx.stop();
                 self.wizard = None;
@@ -472,20 +500,27 @@ impl CaxiApp {
         ui.add_space(6.0);
         if !problems.is_empty() {
             for p in &problems {
-                ui.label(RichText::new(format!("⚠ {p}")).small().color(err(ui)));
+                ui.label(
+                    RichText::new(format!("⚠ {}", p.text()))
+                        .small()
+                        .color(err(ui)),
+                );
             }
         }
         ui.horizontal(|ui| {
-            ui.label(RichText::new("Há alterações não aplicadas.").color(warn(ui)));
+            ui.label(RichText::new(tr("apply.pending")).color(warn(ui)));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let can = problems.is_empty() && self.is_dirty();
                 if ui
-                    .add_enabled(can, egui::Button::new(RichText::new("Aplicar").strong()))
+                    .add_enabled(
+                        can,
+                        egui::Button::new(RichText::new(tr("apply.apply")).strong()),
+                    )
                     .clicked()
                 {
                     self.apply();
                 }
-                if ui.button("Descartar").clicked() {
+                if ui.button(tr("apply.discard")).clicked() {
                     self.discard();
                 }
             });
@@ -566,7 +601,7 @@ impl eframe::App for CaxiApp {
                     }
                     if let Some(e) = &self.save_error {
                         ui.add_space(8.0);
-                        ui.label(RichText::new(e).color(err(ui)));
+                        ui.label(RichText::new(e.text()).color(err(ui)));
                     }
                 });
         });

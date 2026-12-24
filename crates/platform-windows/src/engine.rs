@@ -14,6 +14,8 @@
 //! back as thread messages. The engine thread itself only does cheap work
 //! (profile lookups, posting wheel messages, repainting the overlay).
 
+use caxi_core::i18n::{tr, tr_args};
+use caxi_core::{Language, Message};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::Arc;
 use std::thread::{self, JoinHandle};
@@ -119,6 +121,8 @@ pub enum Command {
     SetEnabled(bool),
     /// Replaces the whole configuration (profiles, appearance, shortcuts…).
     ApplyConfig(Box<Config>),
+    /// The interface language changed: rewrite the tray and the indicator.
+    LanguageChanged,
     /// Temporarily release the hotkeys (while the GUI captures a new one).
     SuspendHotkeys,
     ResumeHotkeys,
@@ -143,12 +147,9 @@ pub struct ContextInfo {
 }
 
 impl ContextInfo {
-    /// Name shown as "Perfil ativo".
-    pub fn active_profile(&self) -> &str {
-        self.site_profile
-            .as_deref()
-            .or(self.app_profile.as_deref())
-            .unwrap_or("Global")
+    /// Name of the profile in use; `None` means the global one.
+    pub fn active_profile(&self) -> Option<&str> {
+        self.site_profile.as_deref().or(self.app_profile.as_deref())
     }
 }
 
@@ -163,7 +164,7 @@ pub enum Event {
         attempted: Hotkey,
         /// True if another application already owns this combination.
         in_use: bool,
-        reason: String,
+        reason: Message,
         /// The hotkey that is still active for this function (the previous one), if any.
         active: Option<Hotkey>,
     },
@@ -177,16 +178,16 @@ pub enum Event {
     },
     ActivationFailed {
         name: String,
-        reason: String,
+        reason: Message,
     },
     NothingFound,
-    ScanFailed(String),
+    ScanFailed(Message),
     /// The matching profile turned Caxi off for this context.
-    DisabledHere(String),
+    DisabledHere(Option<String>),
     Context(ContextInfo),
     ScrollMode(bool),
     /// Answer to [`Command::ReadCurrentSite`]: host and path, or why not.
-    CurrentSite(Result<String, String>),
+    CurrentSite(Result<String, Message>),
 }
 
 pub struct EngineHandle {
@@ -275,7 +276,7 @@ struct ScanOutput {
     revealed_from: Option<isize>,
 }
 
-type ScanResult = Result<ScanOutput, String>;
+type ScanResult = Result<ScanOutput, Message>;
 
 struct HintSession {
     items: Vec<Scanned>,
@@ -631,17 +632,30 @@ impl Engine {
     }
 
     fn tooltip(&self) -> String {
-        let state = if self.config.enabled {
-            "ativo"
+        let key = if self.config.enabled {
+            "tray.tooltip_on"
         } else {
-            "desativado"
+            "tray.tooltip_off"
         };
         // Windows cuts tray tooltips at 127 characters.
-        let profile: String = self.published.active_profile().chars().take(48).collect();
-        format!(
-            "Caxi — {state} ({})\nPerfil ativo: {profile}",
-            self.config.global.hint_hotkey
-        )
+        let profile: String = self.profile_name().chars().take(48).collect();
+        let hotkey = self.config.global.hint_hotkey.to_string();
+        tr_args(key, &[("hotkey", &hotkey), ("profile", &profile)])
+    }
+
+    fn profile_name(&self) -> &str {
+        self.published
+            .active_profile()
+            .unwrap_or_else(|| tr("common.global"))
+    }
+
+    fn retranslate(&mut self) {
+        if let Some(t) = &self.tray {
+            t.retranslate();
+            t.set_profile(self.profile_name());
+            t.set_state(self.config.enabled, &self.tooltip());
+        }
+        self.update_indicator();
     }
 
     fn start(&mut self) {
@@ -704,6 +718,7 @@ impl Engine {
                 Command::Quit => return true,
                 Command::SetEnabled(b) => self.set_enabled(b),
                 Command::ApplyConfig(c) => self.apply_config(*c),
+                Command::LanguageChanged => self.retranslate(),
                 Command::SuspendHotkeys => {
                     // The settings window is capturing a shortcut: no hook may
                     // be swallowing keys meanwhile.
@@ -758,7 +773,7 @@ impl Engine {
     fn refresh_tray(&self) {
         if let Some(t) = &self.tray {
             t.set_state(self.config.enabled, &self.tooltip());
-            t.set_profile(self.published.active_profile());
+            t.set_profile(self.profile_name());
         }
     }
 
@@ -846,11 +861,7 @@ impl Engine {
                 SiteAnswer::Current(site) => self.emit(Event::CurrentSite(match site {
                     Some(s) if s.path == "/" => Ok(s.host),
                     Some(s) => Ok(format!("{}{}", s.host, s.path)),
-                    None => Err(
-                        "Não foi possível ler o endereço. Deixe o navegador visível, \
-                                 fora da tela cheia, e tente de novo."
-                            .into(),
-                    ),
+                    None => Err(Message::new("site.unreadable")),
                 })),
             }
         }
@@ -864,9 +875,7 @@ impl Engine {
             && is_browser(&process::exe_name(browser));
         match &self.site_worker {
             Some(w) if alive => w.send(SiteRequest::Current(self.last_browser)),
-            _ => self.emit(Event::CurrentSite(Err(
-                "Nenhum navegador foi usado desde que o Caxi abriu.".into(),
-            ))),
+            _ => self.emit(Event::CurrentSite(Err(Message::new("site.no_browser")))),
         }
     }
 
@@ -879,7 +888,8 @@ impl Engine {
             return;
         }
         if !self.fg.resolved.enabled {
-            self.emit(Event::DisabledHere(self.published.active_profile().into()));
+            let who = self.published.active_profile().map(str::to_string);
+            self.emit(Event::DisabledHere(who));
             self.end_scroll();
         } else if let Some(mut s) = self.scroll.take() {
             if self.fg.resolved.settings.scroll != s.settings {
@@ -1014,7 +1024,7 @@ impl Engine {
                     kind,
                     attempted: desired,
                     in_use: false,
-                    reason: "este atalho já é usado por outra função do Caxi".into(),
+                    reason: Message::new("hotkey.used_by_caxi").arg("hotkey", desired),
                     active: previous,
                 });
             }
@@ -1055,7 +1065,7 @@ impl Engine {
                         kind,
                         attempted: desired,
                         in_use,
-                        reason: e.message(),
+                        reason: Message::raw(e.message()),
                         active: previous,
                     });
                 }
@@ -1182,7 +1192,7 @@ impl Engine {
 
     fn start_scan(&mut self, kind: ScanKind, include_taskbar: bool, follow_up: bool) {
         if self.automation.is_none() {
-            self.emit(Event::ScanFailed("UI Automation is not available".into()));
+            self.emit(Event::ScanFailed(Message::new("scan.no_automation")));
             return;
         }
         let mut target = unsafe { GetForegroundWindow() };
@@ -1267,7 +1277,8 @@ impl Engine {
             match result {
                 Err(e) => {
                     self.scan_is_follow_up = false;
-                    log::warn!("scan failed: {e}");
+                    let technical = e.render(Language::EN_US);
+                    log::warn!("scan failed: {technical}");
                     self.emit(Event::ScanFailed(e));
                 }
                 Ok(_)
@@ -1327,7 +1338,9 @@ impl Engine {
         let resolved = self.fg.resolved.clone();
         if !resolved.enabled {
             let info = self.context_info(&self.fg.process, self.tracker.site());
-            self.emit(Event::DisabledHere(info.active_profile().into()));
+            self.emit(Event::DisabledHere(
+                info.active_profile().map(str::to_string),
+            ));
             give_back_focus();
             return;
         }
@@ -1551,7 +1564,8 @@ impl Engine {
                     Event::Activated { name, method }
                 }
                 Err(reason) => {
-                    log::warn!("could not activate an element: {reason}");
+                    let technical = reason.render(Language::EN_US);
+                    log::warn!("could not activate an element: {technical}");
                     Event::ActivationFailed { name, reason }
                 }
             };
@@ -1663,9 +1677,7 @@ impl Engine {
                 log::warn!("scan timed out; ignoring its result");
                 self.scan_seq += 1; // invalidate the pending result
                 self.phase = Phase::Idle;
-                self.emit(Event::ScanFailed(
-                    "the application did not answer in time".into(),
-                ));
+                self.emit(Event::ScanFailed(Message::new("scan.timeout")));
             }
             Phase::Hinting(s) => {
                 let live = s.live.is_some();
@@ -2130,23 +2142,29 @@ impl Engine {
     fn update_indicator(&mut self) {
         let Some(s) = &mut self.scroll else { return };
         let area_note = if s.areas.len() > 1 {
-            format!(" · área {}/{}", s.area_idx + 1, s.areas.len())
+            Some(((s.area_idx + 1).to_string(), s.areas.len().to_string()))
         } else {
-            String::new()
+            None
         };
         let mult = s.scroller.speed_multiplier();
-        let name = caxi_core::scroll::SPEED_NAMES[s.scroller.speed_index()];
+        let name = tr(caxi_core::scroll::SPEED_NAME_KEYS[s.scroller.speed_index()]);
         let (text, dim) = if let Some(reason) = s.paused {
-            let why = match reason {
-                PauseReason::Typing => "digitando",
-                PauseReason::Unidentified => "campo de texto não identificado",
+            let key = match reason {
+                PauseReason::Typing => "indicator.paused_typing",
+                PauseReason::Unidentified => "indicator.paused_unknown",
             };
-            (format!("Rolagem em pausa — {why}"), true)
+            (tr(key).to_string(), true)
         } else {
-            (
-                format!("Rolagem · {name} · {}×{area_note}", trim_float(mult)),
-                false,
-            )
+            let multiplier = trim_float(mult);
+            let mut args = vec![("speed", name), ("multiplier", multiplier.as_str())];
+            let key = match &area_note {
+                Some((index, total)) => {
+                    args.extend([("index", index.as_str()), ("total", total.as_str())]);
+                    "indicator.scrolling_area"
+                }
+                None => "indicator.scrolling",
+            };
+            (tr_args(key, &args), false)
         };
         let now_ms = s.started.elapsed().as_millis() as u64;
         let changed = s.timer.touch(indicator_key(&text, dim), now_ms);
@@ -2222,7 +2240,7 @@ fn trim_float(v: f32) -> String {
     let s = format!("{v:.2}");
     s.trim_end_matches('0')
         .trim_end_matches('.')
-        .replace('.', ",")
+        .replace('.', tr("format.decimal_separator"))
 }
 
 /// Keeps one element per spot (also near-identical rectangles), in scan order.
@@ -2271,7 +2289,7 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
             }
             if surfaces.is_empty() {
                 let r = uia::scan(automation, target, Source::Window, cap)
-                    .map_err(|e| e.to_string())?;
+                    .map_err(|e| Message::raw(e.to_string()))?;
                 items = r;
             } else {
                 // The flyout is built on demand: look again while it has hardly any content.
@@ -2300,7 +2318,7 @@ fn scan_job(automation: &IUIAutomation, req: &ScanRequest) -> ScanResult {
         ScanKind::Taskbar => {
             let bars = taskbar::taskbars();
             if bars.is_empty() {
-                return Err("a barra de tarefas não foi encontrada".into());
+                return Err(Message::new("scan.no_taskbar"));
             }
             // With the Search flyout open the taskbar is already on screen, and
             // the Win+T used to reveal it would only disturb the flyout.

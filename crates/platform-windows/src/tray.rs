@@ -4,6 +4,8 @@
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
+use caxi_core::i18n::{tr, tr_args};
+
 use crate::engine::TrayIconImage;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +13,14 @@ pub enum TrayAction {
     OpenSettings,
     ToggleEnabled,
     Quit,
+}
+
+fn active_profile_text(name: &str) -> String {
+    // `&` marks a keyboard mnemonic in Win32 menus.
+    tr_args(
+        "tray.active_profile",
+        &[("profile", &name.replace('&', "&&"))],
+    )
 }
 
 pub struct Tray {
@@ -37,10 +47,10 @@ impl Tray {
 
         let menu = Menu::new();
         // Information only, hence disabled.
-        let profile = MenuItem::new("Perfil ativo: Global", false, None);
-        let open = MenuItem::new("Abrir configurações", true, None);
-        let toggle = CheckMenuItem::new("Ativado", true, enabled, None);
-        let quit = MenuItem::new("Sair do Caxi", true, None);
+        let profile = MenuItem::new(active_profile_text(tr("common.global")), false, None);
+        let open = MenuItem::new(tr("tray.open"), true, None);
+        let toggle = CheckMenuItem::new(tr("tray.enabled"), true, enabled, None);
+        let quit = MenuItem::new(tr("tray.quit"), true, None);
         menu.append_items(&[
             &profile,
             &PredefinedMenuItem::separator(),
@@ -80,9 +90,15 @@ impl Tray {
     }
 
     pub fn set_profile(&self, name: &str) {
-        // `&` marks a keyboard mnemonic in Win32 menus.
-        self.profile
-            .set_text(format!("Perfil ativo: {}", name.replace('&', "&&")));
+        self.profile.set_text(active_profile_text(name));
+    }
+
+    /// Rewrites the fixed menu entries in the current language. The caller
+    /// also refreshes the profile line and the tooltip.
+    pub fn retranslate(&self) {
+        self.open.set_text(tr("tray.open"));
+        self.toggle.set_text(tr("tray.enabled"));
+        self.quit.set_text(tr("tray.quit"));
     }
 
     /// Drains pending menu/click events. Call after each processed message.

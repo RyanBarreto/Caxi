@@ -6,8 +6,11 @@ use std::sync::mpsc::{self, Receiver};
 use std::thread;
 
 use caxi_core::apps::visible;
+use caxi_core::i18n::{language, tr, tr_args};
 use caxi_core::profile::{same_target, templates};
-use caxi_core::{parse_site_input, AppEntry, AppFilter, AppSort, Matcher, Profile, SiteMatch};
+use caxi_core::{
+    parse_site_input, AppEntry, AppFilter, AppSort, Matcher, Message, Profile, SiteMatch,
+};
 use caxi_windows::Command;
 use eframe::egui::{self, Key, Modifiers, RichText, Ui};
 
@@ -62,7 +65,7 @@ pub struct SiteForm {
     exact_host: bool,
     /// "Usar site atual" was pressed and the answer is awaited.
     waiting: bool,
-    error: Option<String>,
+    error: Option<Message>,
     focus: bool,
 }
 
@@ -75,10 +78,10 @@ impl SiteForm {
     }
 
     /// The matcher described by the form, or why it cannot be built.
-    fn matcher(&self) -> Result<SiteMatch, &'static str> {
+    fn matcher(&self) -> Result<SiteMatch, Message> {
         let (host, path) = parse_site_input(&self.url).map_err(|e| e.message())?;
         if self.only_path && path.is_empty() {
-            return Err("Inclua o caminho no endereço, por exemplo github.com/usuario.");
+            return Err(Message::new("site.path_required"));
         }
         Ok(SiteMatch {
             host,
@@ -114,7 +117,7 @@ pub struct Env<'a> {
     pub icons: &'a mut Icons,
     pub profiles: &'a [Profile],
     pub recent: &'a [String],
-    pub current_site: &'a mut Option<Result<String, String>>,
+    pub current_site: &'a mut Option<Result<String, Message>>,
     pub cmds: &'a mut Vec<Command>,
 }
 
@@ -132,7 +135,10 @@ fn header(ui: &mut Ui, title: &str) -> bool {
     ui.horizontal(|ui| {
         ui.label(RichText::new(title).strong().size(18.0));
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            close = ui.button("×").on_hover_text("Fechar (Esc)").clicked();
+            close = ui
+                .button("×")
+                .on_hover_text(tr("wizard.close_tooltip"))
+                .clicked();
         });
     });
     ui.add_space(6.0);
@@ -143,12 +149,7 @@ fn clash(profiles: &[Profile], matcher: &Matcher) -> Option<String> {
     profiles
         .iter()
         .find(|p| p.active && same_target(&p.matcher, matcher))
-        .map(|p| {
-            format!(
-                "⚠ O perfil “{}” já usa este mesmo alvo. Só um dos dois terá efeito.",
-                p.name
-            )
-        })
+        .map(|p| tr_args("wizard.clash", &[("name", &p.name)]))
 }
 
 pub fn show(ctx: &egui::Context, wizard: &mut Wizard, env: &mut Env) -> Outcome {
@@ -172,12 +173,12 @@ pub fn show(ctx: &egui::Context, wizard: &mut Wizard, env: &mut Env) -> Outcome 
 
 fn kind(ui: &mut Ui, wizard: &mut Wizard, env: &Env) -> Outcome {
     let mut out = Outcome::Open;
-    if header(ui, "Adicionar perfil") {
+    if header(ui, tr("wizard.add_profile")) {
         out = Outcome::Close;
     }
     let size = egui::vec2((WIDTH - 10.0) / 2.0, 76.0);
     ui.horizontal(|ui| {
-        let app = egui::Button::new("Aplicativo\nUm programa do Windows").min_size(size);
+        let app = egui::Button::new(tr("wizard.app_button")).min_size(size);
         let r = ui.add(app);
         if ui.memory(|m| m.focused().is_none()) {
             r.request_focus();
@@ -185,22 +186,22 @@ fn kind(ui: &mut Ui, wizard: &mut Wizard, env: &Env) -> Outcome {
         if r.clicked() {
             *wizard = Wizard::App(Box::new(Picker::new(ui.ctx(), None)));
         }
-        let site = egui::Button::new("Site\nUm endereço no navegador").min_size(size);
+        let site = egui::Button::new(tr("wizard.site_button")).min_size(size);
         if ui.add(site).clicked() {
             *wizard = Wizard::Site(SiteForm::new());
         }
     });
     ui.add_space(8.0);
-    ui.label(RichText::new("Ou comece por um modelo").small().weak());
+    ui.label(RichText::new(tr("wizard.templates")).small().weak());
     ui.horizontal_wrapped(|ui| {
-        for t in templates() {
+        for t in templates(language()) {
             let taken = env
                 .profiles
                 .iter()
                 .any(|p| same_target(&p.matcher, &t.matcher));
             if ui
                 .add_enabled(!taken, egui::Button::new(&t.name))
-                .on_disabled_hover_text("Já existe um perfil para este alvo.")
+                .on_disabled_hover_text(tr("wizard.taken"))
                 .clicked()
             {
                 out = Outcome::Create(Box::new(t));
@@ -212,7 +213,7 @@ fn kind(ui: &mut Ui, wizard: &mut Wizard, env: &Env) -> Outcome {
 
 fn picker(ui: &mut Ui, p: &mut Picker, env: &mut Env) -> Outcome {
     let mut out = Outcome::Open;
-    if header(ui, "Adicionar aplicativo") {
+    if header(ui, tr("wizard.add_app")) {
         out = Outcome::Close;
     }
     if let Some(rx) = &p.loading {
@@ -235,7 +236,7 @@ fn picker(ui: &mut Ui, p: &mut Picker, env: &mut Env) -> Outcome {
 
     let search = ui.add(
         egui::TextEdit::singleline(&mut p.query)
-            .hint_text("Pesquisar por nome ou executável")
+            .hint_text(tr("wizard.search_apps"))
             .desired_width(f32::INFINITY),
     );
     // Asked again until granted: the dialog's first frame is only measured.
@@ -250,24 +251,24 @@ fn picker(ui: &mut Ui, p: &mut Picker, env: &mut Env) -> Outcome {
 
     ui.horizontal_wrapped(|ui| {
         for (f, name) in [
-            (AppFilter::All, "Todos"),
-            (AppFilter::Running, "Em execução"),
-            (AppFilter::Installed, "Instalados"),
-            (AppFilter::Recent, "Usados recentemente"),
+            (AppFilter::All, "wizard.filter_all"),
+            (AppFilter::Running, "wizard.filter_running"),
+            (AppFilter::Installed, "wizard.filter_installed"),
+            (AppFilter::Recent, "wizard.filter_recent"),
         ] {
-            ui.selectable_value(&mut p.filter, f, name);
+            ui.selectable_value(&mut p.filter, f, tr(name));
         }
         ui.separator();
         for (s, name) in [
-            (AppSort::Relevance, "Abertos primeiro"),
-            (AppSort::NameAsc, "A–Z"),
-            (AppSort::NameDesc, "Z–A"),
+            (AppSort::Relevance, "wizard.sort_open"),
+            (AppSort::NameAsc, "wizard.sort_az"),
+            (AppSort::NameDesc, "wizard.sort_za"),
         ] {
-            ui.selectable_value(&mut p.sort, s, name);
+            ui.selectable_value(&mut p.sort, s, tr(name));
         }
     });
     if p.filter == AppFilter::Recent {
-        hint(ui, "Só desde que o Caxi foi aberto; nada é gravado.");
+        hint(ui, tr("wizard.recent_hint"));
     }
     ui.separator();
 
@@ -306,12 +307,9 @@ fn picker(ui: &mut Ui, p: &mut Picker, env: &mut Env) -> Outcome {
     }
     if p.loading.is_some() {
         ui.spinner();
-        hint(ui, "Procurando aplicativos…");
+        hint(ui, tr("wizard.searching"));
     } else if shown.is_empty() {
-        hint(
-            ui,
-            "Nada encontrado. Use “Procurar…” para escolher o arquivo .exe.",
-        );
+        hint(ui, tr("wizard.nothing_found"));
     }
     area.show_rows(ui, ROW, shown.len(), |ui, rows| {
         for &i in &shown[rows] {
@@ -320,8 +318,11 @@ fn picker(ui: &mut Ui, p: &mut Picker, env: &mut Env) -> Outcome {
             ui.horizontal(|ui| {
                 ui.set_height(ROW);
                 env.icons.show(ui, &app.path, &app.name);
-                let status = if app.running { "  • aberto" } else { "" };
-                let detail = format!("{}{status}", app.exe);
+                let detail = if app.running {
+                    tr_args("wizard.running_suffix", &[("exe", &app.exe)])
+                } else {
+                    app.exe.clone()
+                };
                 let r = entry(ui, chosen, &app.name, &detail, false);
                 let r = if app.path.is_empty() {
                     r
@@ -344,14 +345,14 @@ fn picker(ui: &mut Ui, p: &mut Picker, env: &mut Env) -> Outcome {
 
     ui.separator();
     ui.horizontal(|ui| {
-        if ui.button("Procurar…").clicked() {
+        if ui.button(tr("wizard.browse")).clicked() {
             out = Outcome::Browse;
         }
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if ui.button("Cancelar").clicked() {
+            if ui.button(tr("common.cancel")).clicked() {
                 out = Outcome::Close;
             }
-            let add = egui::Button::new("Adicionar aplicativo selecionado");
+            let add = egui::Button::new(tr("wizard.add_selected"));
             if ui.add_enabled(valid.is_some(), add).clicked() {
                 confirm = true;
             }
@@ -373,7 +374,7 @@ fn picker(ui: &mut Ui, p: &mut Picker, env: &mut Env) -> Outcome {
 
 fn site(ui: &mut Ui, f: &mut SiteForm, env: &mut Env) -> Outcome {
     let mut out = Outcome::Open;
-    if header(ui, "Adicionar site") {
+    if header(ui, tr("wizard.add_site")) {
         out = Outcome::Close;
     }
     if f.waiting {
@@ -389,7 +390,7 @@ fn site(ui: &mut Ui, f: &mut SiteForm, env: &mut Env) -> Outcome {
         }
     }
 
-    ui.label("Nome do perfil");
+    ui.label(tr("wizard.profile_name"));
     let name = ui.add(
         egui::TextEdit::singleline(&mut f.name)
             .hint_text("YouTube")
@@ -399,10 +400,10 @@ fn site(ui: &mut Ui, f: &mut SiteForm, env: &mut Env) -> Outcome {
         name.request_focus();
         f.focus = !name.has_focus();
     }
-    ui.label("Endereço do site");
+    ui.label(tr("wizard.site_address"));
     let url = ui.add(
         egui::TextEdit::singleline(&mut f.url)
-            .hint_text("youtube.com ou https://github.com/usuario")
+            .hint_text(tr("wizard.address_hint"))
             .desired_width(f32::INFINITY),
     );
     if url.changed() {
@@ -413,8 +414,8 @@ fn site(ui: &mut Ui, f: &mut SiteForm, env: &mut Env) -> Outcome {
     let entered =
         (url.lost_focus() || name.lost_focus()) && ui.input(|i| i.key_pressed(Key::Enter));
     if ui
-        .add_enabled(!f.waiting, egui::Button::new("Usar site atual"))
-        .on_hover_text("Lê, uma única vez, o endereço do último navegador que você usou.")
+        .add_enabled(!f.waiting, egui::Button::new(tr("wizard.use_current")))
+        .on_hover_text(tr("wizard.use_current_tooltip"))
         .clicked()
     {
         *env.current_site = None;
@@ -423,43 +424,44 @@ fn site(ui: &mut Ui, f: &mut SiteForm, env: &mut Env) -> Outcome {
     }
 
     ui.add_space(6.0);
-    ui.label(RichText::new("Onde o perfil vale").strong());
-    ui.radio_value(&mut f.only_path, false, "Todo o site");
-    ui.radio_value(
-        &mut f.only_path,
-        true,
-        "Apenas o caminho especificado e suas páginas internas",
-    );
+    ui.label(RichText::new(tr("wizard.where")).strong());
+    ui.radio_value(&mut f.only_path, false, tr("wizard.whole_site"));
+    ui.radio_value(&mut f.only_path, true, tr("wizard.path_only"));
     let mut subdomains = !f.exact_host;
-    ui.checkbox(&mut subdomains, "Incluir subdomínios (como m.youtube.com)");
+    ui.checkbox(&mut subdomains, tr("wizard.subdomains"));
     f.exact_host = !subdomains;
 
     let built = f.matcher();
     ui.add_space(4.0);
     match &built {
         Ok(m) => {
-            let extra = if m.exact_host { "" } else { " e subdomínios" };
-            hint(ui, &format!("Vale em: {}{}{extra}", m.host, m.path_prefix));
+            let key = if m.exact_host {
+                "wizard.applies_to"
+            } else {
+                "wizard.applies_to_sub"
+            };
+            let target = format!("{}{}", m.host, m.path_prefix);
+            hint(ui, &tr_args(key, &[("target", &target)]));
             if let Some(w) = clash(env.profiles, &Matcher::Site(m.clone())) {
                 ui.label(RichText::new(w).small().color(warn(ui)));
             }
         }
         Err(e) if !f.url.trim().is_empty() => {
-            ui.label(RichText::new(*e).small().color(err(ui)));
+            ui.label(RichText::new(e.text()).small().color(err(ui)));
         }
         Err(_) => {}
     }
     if let Some(e) = &f.error {
-        ui.label(RichText::new(e).small().color(err(ui)));
+        ui.label(RichText::new(e.text()).small().color(err(ui)));
     }
 
     ui.separator();
     let mut confirm = entered;
     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-        if ui.button("Cancelar").clicked() {
+        if ui.button(tr("common.cancel")).clicked() {
             out = Outcome::Close;
         }
-        let create = egui::Button::new("Criar e personalizar");
+        let create = egui::Button::new(tr("wizard.create"));
         if ui.add_enabled(built.is_ok(), create).clicked() {
             confirm = true;
         }

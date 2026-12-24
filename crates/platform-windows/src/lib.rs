@@ -18,6 +18,7 @@
 pub mod apps;
 pub mod autostart;
 pub mod keymap;
+pub mod locale;
 
 #[cfg(windows)]
 #[cfg(windows)]

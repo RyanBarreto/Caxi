@@ -1,7 +1,8 @@
 //! Reusable controls: colour picker with HEX, opacity sliders, shortcut
 //! capture and the "inherit / customise" row used by profiles.
 
-use caxi_core::{Hotkey, Key, Rgb};
+use caxi_core::i18n::{tr, tr_args};
+use caxi_core::{Hotkey, Key, Message, Rgb};
 use caxi_windows::Command;
 use eframe::egui::{self, RichText, Ui};
 
@@ -63,7 +64,9 @@ pub fn row<T: Clone>(
             egui::Layout::left_to_right(egui::Align::Center),
             |ui| {
                 ui.set_min_size(egui::vec2(width, 22.0));
-                ui.add(egui::Label::new(label).truncate());
+                ui.set_max_width(width);
+                // Wraps instead of truncating: translations differ in length.
+                ui.add(egui::Label::new(label).wrap());
             },
         );
         match target {
@@ -71,8 +74,8 @@ pub fn row<T: Clone>(
             Target::Override { value, inherited } => {
                 let mut custom = value.is_some();
                 if ui
-                    .checkbox(&mut custom, "Personalizar")
-                    .on_hover_text("Desmarcado: usa o valor do perfil global.")
+                    .checkbox(&mut custom, tr("widgets.customize"))
+                    .on_hover_text(tr("widgets.customize_tooltip"))
                     .changed()
                 {
                     *value = custom.then(|| inherited.clone());
@@ -80,8 +83,8 @@ pub fn row<T: Clone>(
                 match value {
                     Some(v) => edit(ui, v),
                     None => {
-                        let text = RichText::new(format!("herdado: {}", show(inherited))).weak();
-                        ui.add(egui::Label::new(text).truncate());
+                        let text = tr_args("widgets.inherited", &[("value", &show(inherited))]);
+                        ui.add(egui::Label::new(RichText::new(text).weak()).wrap());
                     }
                 }
             }
@@ -93,10 +96,11 @@ pub fn hint(ui: &mut Ui, text: &str) {
     ui.label(RichText::new(text).small().weak());
 }
 
-pub fn section(ui: &mut Ui, title: &str) {
+pub fn section(ui: &mut Ui, title: &str) -> egui::Response {
     ui.add_space(10.0);
-    ui.label(RichText::new(title).strong().size(15.0));
+    let response = ui.label(RichText::new(title).strong().size(15.0));
     ui.add_space(2.0);
+    response
 }
 
 /// Colour button (visual picker) plus a HEX box that accepts `#RRGGBB` / `#RGB`.
@@ -147,12 +151,10 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
     let listening = sx.capture.as_deref() == Some(id);
     let err_id = ui.scope_id().with(("hk-err", id));
     ui.vertical(|ui| {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(RichText::new(hk.to_string()).monospace().size(15.0));
             if listening {
-                ui.label(
-                    RichText::new("Pressione a nova combinação (Esc cancela)…").color(warn(ui)),
-                );
+                ui.label(RichText::new(tr("widgets.press_combination")).color(warn(ui)));
                 let events = ui.ctx().input(|i| i.events.clone());
                 if let Some(result) = capture::from_events(&events) {
                     sx.stop();
@@ -160,7 +162,7 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
                         match h.validate() {
                             Ok(()) => {
                                 *hk = h;
-                                ui.data_mut(|d| d.remove::<String>(err_id));
+                                ui.data_mut(|d| d.remove::<Message>(err_id));
                             }
                             Err(e) => {
                                 ui.data_mut(|d| d.insert_temp(err_id, text::hotkey_error(&e)));
@@ -169,7 +171,7 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
                     }
                 }
             } else {
-                let r = ui.button("Alterar…");
+                let r = ui.button(tr("widgets.change"));
                 if r.clicked() {
                     r.surrender_focus(); // otherwise Space/Enter would click it again
                     sx.start(id, true);
@@ -180,7 +182,7 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
             let resp = ui.add(
                 egui::TextEdit::singleline(&mut buf)
                     .desired_width(120.0)
-                    .hint_text("digitar: Win+Alt+F"),
+                    .hint_text(tr("widgets.type_hint")),
             );
             if resp.lost_focus()
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
@@ -190,7 +192,7 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
                     Ok(h) => {
                         *hk = h;
                         buf.clear();
-                        ui.data_mut(|d| d.remove::<String>(err_id));
+                        ui.data_mut(|d| d.remove::<Message>(err_id));
                     }
                     Err(e) => {
                         ui.data_mut(|d| d.insert_temp(err_id, text::hotkey_error(&e)));
@@ -199,8 +201,8 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
             }
             ui.data_mut(|d| d.insert_temp(typed_id, buf));
         });
-        if let Some(e) = ui.data_mut(|d| d.get_temp::<String>(err_id)) {
-            ui.label(RichText::new(e).small().color(err(ui)));
+        if let Some(e) = ui.data_mut(|d| d.get_temp::<Message>(err_id)) {
+            ui.label(RichText::new(e.text()).small().color(err(ui)));
         }
     });
 }
@@ -210,18 +212,18 @@ pub fn key_field(ui: &mut Ui, sx: &mut Sx, id: &str, k: &mut Key) {
     let listening = sx.capture.as_deref() == Some(id);
     ui.horizontal(|ui| {
         if listening {
-            ui.label(RichText::new("Pressione uma tecla…").color(warn(ui)));
+            ui.label(RichText::new(tr("widgets.press_key")).color(warn(ui)));
             let events = ui.ctx().input(|i| i.events.clone());
             if let Some(new) = capture::single_key(&events) {
                 *k = new;
                 sx.stop();
             }
-            if ui.small_button("Cancelar").clicked() {
+            if ui.small_button(tr("common.cancel")).clicked() {
                 sx.stop();
             }
         } else {
             let r = ui.button(RichText::new(k.to_string()).monospace());
-            if r.on_hover_text("Clique e pressione a nova tecla").clicked() {
+            if r.on_hover_text(tr("widgets.key_tooltip")).clicked() {
                 sx.start(id, false);
             }
         }

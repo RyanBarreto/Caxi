@@ -289,6 +289,22 @@ impl TryFrom<String> for Hotkey {
     }
 }
 
+impl HotkeyError {
+    /// The explanation shown to the user.
+    pub fn message(&self) -> crate::Message {
+        use crate::Message;
+        match self {
+            HotkeyError::Empty => Message::new("hotkey.empty"),
+            HotkeyError::MissingKey => Message::new("hotkey.missing_key"),
+            HotkeyError::MultipleKeys => Message::new("hotkey.multiple_keys"),
+            HotkeyError::UnknownKey(k) => Message::new("hotkey.unknown_key").arg("key", k),
+            HotkeyError::NeedsModifier => Message::new("hotkey.needs_modifier"),
+            HotkeyError::ShiftOnly => Message::new("hotkey.shift_only"),
+            HotkeyError::Reserved(h) => Message::new("hotkey.reserved").arg("hotkey", h),
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

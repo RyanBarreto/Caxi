@@ -5,6 +5,7 @@
 //! because UIA calls are cross-process and can block for as long as the
 //! target application takes to answer.
 
+use caxi_core::Message;
 use std::fmt;
 
 use std::time::{Duration, Instant};
@@ -81,6 +82,19 @@ pub enum ActivationMethod {
     SyntheticClick,
 }
 
+impl ActivationMethod {
+    /// How the method is shown to the user. The accessibility pattern names
+    /// are technical identifiers and are not translated.
+    pub fn message(self) -> Message {
+        match self {
+            ActivationMethod::Focus => Message::new("activation.focus_only"),
+            ActivationMethod::SyntheticClick => Message::new("activation.synthetic_click"),
+            other => Message::raw(other.to_string()),
+        }
+    }
+}
+
+/// The technical (English) name, for the log.
 impl fmt::Display for ActivationMethod {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -487,7 +501,7 @@ pub fn activate(
     item: &Scanned,
     allow_synthetic_click: bool,
     context_menu: bool,
-) -> std::result::Result<ActivationMethod, String> {
+) -> std::result::Result<ActivationMethod, Message> {
     let el = &item.element;
     let caps = item.caps;
     unsafe {
@@ -495,7 +509,7 @@ pub fn activate(
             // No accessibility pattern opens a context menu: this is a real right click.
             return synthetic_click(&item.info.rect, true)
                 .map(|()| ActivationMethod::SyntheticClick)
-                .map_err(|e| format!("right click failed: {e}"));
+                .map_err(|e| Message::new("activation.right_click_failed").arg("error", e));
         }
         if item.info.role == Role::TextInput && el.SetFocus().is_ok() {
             return Ok(ActivationMethod::Focus);
@@ -575,7 +589,7 @@ pub fn activate(
                         }
                     }
                 }
-                return Err(format!("synthetic click failed: {e}"));
+                return Err(Message::new("activation.click_failed").arg("error", e));
             }
             return Ok(ActivationMethod::SyntheticClick);
         }
@@ -583,9 +597,7 @@ pub fn activate(
             return Ok(ActivationMethod::Focus);
         }
     }
-    Err("the element does not expose an action Caxi can trigger \
-         (enable the synthetic click fallback in Settings to try a mouse click)"
-        .to_string())
+    Err(Message::new("activation.no_action"))
 }
 
 /// Shell-specific order: expand/collapse (folders), legacy default action,

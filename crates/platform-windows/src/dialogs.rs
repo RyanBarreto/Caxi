@@ -3,6 +3,8 @@
 
 use std::path::PathBuf;
 
+use caxi_core::i18n::tr;
+
 use windows::core::{PCWSTR, PWSTR};
 use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Controls::Dialogs::{
@@ -10,14 +12,26 @@ use windows::Win32::UI::Controls::Dialogs::{
     OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 
-// "Description\0pattern\0...\0\0"
-const PROFILES: (&str, &str) = (
-    "Perfis do Caxi (*.toml)\0*.toml\0Todos os arquivos\0*.*\0\0",
-    "toml\0",
-);
-const PROGRAMS: (&str, &str) = ("Programas (*.exe)\0*.exe\0\0", "exe\0");
+// Filters are "Description\0pattern\0...\0\0".
+fn profiles_filter() -> (String, &'static str) {
+    (
+        format!(
+            "{}\0*.toml\0{}\0*.*\0\0",
+            tr("dialog.profiles_filter"),
+            tr("dialog.all_files")
+        ),
+        "toml\0",
+    )
+}
 
-fn run(save: bool, title: &str, default_name: &str, kind: (&str, &str)) -> Option<PathBuf> {
+fn programs_filter() -> (String, &'static str) {
+    (
+        format!("{}\0*.exe\0\0", tr("dialog.programs_filter")),
+        "exe\0",
+    )
+}
+
+fn run(save: bool, title: &str, default_name: &str, kind: (String, &str)) -> Option<PathBuf> {
     let mut file = vec![0u16; 1024];
     for (i, c) in default_name.encode_utf16().take(1000).enumerate() {
         file[i] = c;
@@ -56,15 +70,15 @@ fn run(save: bool, title: &str, default_name: &str, kind: (&str, &str)) -> Optio
 
 /// Shows the "open file" dialog. Blocks until the user answers: call from a worker thread.
 pub fn pick_file_to_open(title: &str) -> Option<PathBuf> {
-    run(false, title, "", PROFILES)
+    run(false, title, "", profiles_filter())
 }
 
 /// Shows the "save file" dialog. Blocks until the user answers: call from a worker thread.
 pub fn pick_file_to_save(title: &str, default_name: &str) -> Option<PathBuf> {
-    run(true, title, default_name, PROFILES)
+    run(true, title, default_name, profiles_filter())
 }
 
 /// "Open file" limited to programs. Only the path is returned; nothing is run.
 pub fn pick_program(title: &str) -> Option<PathBuf> {
-    run(false, title, "", PROGRAMS)
+    run(false, title, "", programs_filter())
 }

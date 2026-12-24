@@ -100,6 +100,8 @@ pub struct Indicator {
     font: Font,
     dc: TextDc,
     scale: f32,
+    /// Work area the pill is centred in.
+    area: Rect,
     /// Opacity currently on screen (0 = hidden). Avoids repeating identical updates.
     shown_alpha: u8,
 }
@@ -108,23 +110,41 @@ impl Indicator {
     pub fn new(anchor: (i32, i32)) -> Result<Self> {
         let scale = scale_at(anchor.0, anchor.1);
         let area = work_area_at(anchor.0, anchor.1);
-        let (w, h) = ((380.0 * scale) as i32, (34.0 * scale) as i32);
-        let x = area.left + (area.width() - w) / 2;
-        let y = area.bottom - h - (28.0 * scale) as i32;
-        let win = Layered::new(Rect::new(x, y, x + w, y + h))?;
+        let win = Layered::new(Self::bounds(area, scale, 0))?;
         Ok(Self {
             win,
             font: Font::new((14.0 * scale).round() as i32, 600),
             dc: TextDc::new(),
             scale,
+            area,
             shown_alpha: 0,
         })
     }
 
+    /// Bottom centre of the work area, at least 380 logical pixels wide and
+    /// wider when the (translated) text needs it.
+    fn bounds(area: Rect, scale: f32, text_width: i32) -> Rect {
+        let w = ((380.0 * scale) as i32)
+            .max(text_width + (32.0 * scale) as i32)
+            .min(area.width());
+        let h = (34.0 * scale) as i32;
+        let x = area.left + (area.width() - w) / 2;
+        let y = area.bottom - h - (28.0 * scale) as i32;
+        Rect::new(x, y, x + w, y + h)
+    }
+
     pub fn show(&mut self, text: &str, dimmed: bool) {
-        let (w, h) = (self.win.bounds.width(), self.win.bounds.height());
         let wide: Vec<u16> = text.encode_utf16().collect();
         let (tw, th) = self.dc.measure(&self.font, &wide);
+        let wanted = Self::bounds(self.area, self.scale, tw);
+        if wanted.width() != self.win.bounds.width() {
+            // On failure the old window is kept and the text is clipped.
+            match Layered::new(wanted) {
+                Ok(win) => self.win = win,
+                Err(e) => log::warn!("could not resize the scroll indicator: {e}"),
+            }
+        }
+        let (w, h) = (self.win.bounds.width(), self.win.bounds.height());
         let mask = self.dc.mask(&self.font, &wide, tw, th);
         let mut canvas = self.win.canvas();
         canvas.clear();
