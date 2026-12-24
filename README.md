@@ -35,7 +35,7 @@ You do not need to know how to program, and you do not need a GitHub account.
 1. Open the [latest release](https://github.com/RyanBarreto/Caxi/releases/latest) page.
    (If GitHub shows a list of releases instead, open the one at the top: it is the newest.)
 2. Scroll down to the **Assets** section.
-3. Download the file named **`caxi-vX.X.X.exe`** (for example `caxi-v2.0.5.exe`).
+3. Download the file named **`caxi-vX.X.X.exe`** (for example `caxi-v2.0.6.exe`).
 4. Save it in a folder you will keep, such as `C:\Tools\Caxi`. If you plan to start Caxi
    with Windows, do not leave it in *Downloads* or on the Desktop, where it may get moved or deleted.
 5. Double-click the file to run it. A settings window opens and an icon appears in the system tray.
@@ -130,6 +130,15 @@ by themselves when a text field has the focus.
   from earlier versions keep loading. If a `%APPDATA%\Clickless\config.toml` exists (Caxi
   was formerly called Clickless), it is imported once and never modified.
 
+## Languages
+
+The interface is available in **Português (Brasil)**, **English (United States)** and **Español**.
+
+- **Automatic detection.** By default (`language = "auto"`) Caxi reads the Windows display language at every start, offline and without elevation. Any Portuguese variant gives Português (Brasil), any English variant English, any Spanish variant Español. If no preferred language is supported, or Windows cannot be read, English is used.
+- **Choosing by hand.** *General → Language*. The change applies at once and is saved. A manual choice always wins over Windows.
+- **Back to automatic.** Choose *Automatic (Windows)* in the same menu.
+- **Contributing translations.** See [docs/TRANSLATING.md](docs/TRANSLATING.md).
+
 ## Profiles per application and website
 
 **Create an application profile:** *Perfis* > **+ Adicionar perfil** > **Aplicativo**. Pick the
@@ -223,7 +232,7 @@ cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
 ```
 
 On Windows, `scripts\build-local.ps1` checks the prerequisites, runs all of the above except
-`cargo audit` and writes `dist\caxi-v2.0.5.exe` with its SHA-256:
+`cargo audit` and writes `dist\caxi-v2.0.6.exe` with its SHA-256:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
@@ -285,8 +294,8 @@ A full review is in [docs/security-audit.md](docs/security-audit.md).
 Each release includes `SHA256SUMS.txt`. Compare the hash of the file you downloaded with it.
 
 ```powershell
-Get-FileHash .\caxi-v2.0.5.exe -Algorithm SHA256
-# compare the Hash value with the line for caxi-v2.0.5.exe in SHA256SUMS.txt
+Get-FileHash .\caxi-v2.0.6.exe -Algorithm SHA256
+# compare the Hash value with the line for caxi-v2.0.6.exe in SHA256SUMS.txt
 ```
 
 Releases are built from the tagged source by GitHub Actions, which also publishes a signed
@@ -294,7 +303,7 @@ build-provenance attestation. If you have the [GitHub CLI](https://cli.github.co
 check that the file really came from this repository's workflow:
 
 ```powershell
-gh attestation verify .\caxi-v2.0.5.exe --repo RyanBarreto/Caxi
+gh attestation verify .\caxi-v2.0.6.exe --repo RyanBarreto/Caxi
 ```
 
 A matching hash proves the file is the one the maintainers published; it does not by itself
