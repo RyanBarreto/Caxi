@@ -36,7 +36,7 @@ Você não precisa saber programar nem ter uma conta no GitHub.
 1. Abra a página da [versão mais recente](https://github.com/RyanBarreto/Caxi/releases/latest).
    (Se o GitHub mostrar uma lista de versões, abra a que está no topo: é a mais nova.)
 2. Role a página até a seção **Assets**.
-3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.5.exe`).
+3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.6.exe`).
 4. Salve o executável em uma pasta que você vá manter, como `C:\Ferramentas\Caxi`. Se pretende
    iniciar o Caxi com o Windows, não o deixe em *Downloads* nem na Área de Trabalho, onde
    ele pode ser movido ou apagado.
@@ -132,6 +132,15 @@ quando um campo de texto tem o foco.
 - **Onde ficam os dados:** `%APPDATA%\Caxi\config.toml` (log em `caxi.log`). Configurações de
   versões anteriores continuam sendo carregadas. Se existir um `%APPDATA%\Clickless\config.toml`
   (o Caxi se chamava Clickless), ele é importado uma vez e nunca é modificado.
+
+## Idiomas
+
+A interface está disponível em **Português (Brasil)**, **English (United States)** e **Español**.
+
+- **Detecção automática.** Por padrão (`language = "auto"`) o Caxi lê o idioma de exibição do Windows a cada inicialização, sem rede e sem privilégios de administrador. Qualquer variante de português usa Português (Brasil), de inglês usa English e de espanhol usa Español. Sem idioma suportado, ou se a leitura falhar, usa inglês.
+- **Escolha manual.** *Geral → Idioma*. A mudança vale na hora e fica salva. A escolha manual sempre vence o Windows.
+- **Voltar ao automático.** Escolha *Automático (Windows)* no mesmo menu.
+- **Contribuir com traduções.** Veja [docs/TRANSLATING.md](docs/TRANSLATING.md).
 
 ## Perfis por aplicativo e site
 
@@ -229,7 +238,7 @@ cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
 ```
 
 No Windows, o `scripts\build-local.ps1` confere os pré-requisitos, executa as verificações
-acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.5.exe` com o SHA-256:
+acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.6.exe` com o SHA-256:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
@@ -257,7 +266,7 @@ A seção completa, em inglês, está no [README principal](README.md#security-a
   rede e não envia telemetria. Desde a 2.0.4, o `caxi.log` também não guarda mais o nome dos
   elementos ativados.
 - Cada versão publicada traz um arquivo `SHA256SUMS.txt`. Para conferir:
-  `Get-FileHash .\caxi-v2.0.5.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
+  `Get-FileHash .\caxi-v2.0.6.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
 - **Detecção de antivírus** e **aviso do SmartScreen** são coisas diferentes: a primeira é o
   julgamento de um produto de segurança (programas que usam hook de teclado podem gerar
   falsos positivos de aprendizado de máquina); o segundo é uma verificação de *reputação*,
