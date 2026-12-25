@@ -1,5 +1,27 @@
 # Changelog
 
+## [2.0.7] - Single-key shortcuts and smart typing protection
+
+Pre-alpha. Not yet tested on real Windows.
+
+### Added
+- The three global shortcuts accept a single key: A-Z, 0-9, F1-F24, Insert, Home,
+  End, Page Up, Page Down, or Ctrl, Alt, Shift tapped alone.
+- Automatic typing protection for single keys (all but F1-F11 and F13-F24): they
+  act only when the focused element is positively not a text field.
+- Terminals, code editors, spreadsheets, chat programs, Start/Search and Caxi's own
+  window are always treated as typing.
+
+### Changed
+- While a single key is configured, Caxi keeps low-level keyboard and mouse hooks
+  installed and checks the focused element about every 500 ms. See SECURITY.md.
+- Scroll mode (with typing protection) now also reacts to clicks and focus changes,
+  which narrows audit finding F-03. It uses the same hooks while the mode is on.
+
+### Compatibility
+- 2.0.6 settings load unchanged; default shortcuts are unchanged.
+- Going back to 2.0.6 after choosing a single key makes it restore that default.
+
 ## [2.0.6] - Internationalization and language support
 
 Pre-alpha. Not yet tested on real Windows.
