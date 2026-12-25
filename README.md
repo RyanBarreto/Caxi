@@ -35,7 +35,7 @@ You do not need to know how to program, and you do not need a GitHub account.
 1. Open the [latest release](https://github.com/RyanBarreto/Caxi/releases/latest) page.
    (If GitHub shows a list of releases instead, open the one at the top: it is the newest.)
 2. Scroll down to the **Assets** section.
-3. Download the file named **`caxi-vX.X.X.exe`** (for example `caxi-v2.0.6.exe`).
+3. Download the file named **`caxi-vX.X.X.exe`** (for example `caxi-v2.0.7.exe`).
 4. Save it in a folder you will keep, such as `C:\Tools\Caxi`. If you plan to start Caxi
    with Windows, do not leave it in *Downloads* or on the Desktop, where it may get moved or deleted.
 5. Double-click the file to run it. A settings window opens and an icon appears in the system tray.
@@ -101,6 +101,31 @@ To uninstall, quit Caxi from its tray icon and delete the `.exe`. If you enabled
 
 All shortcuts can be changed in the settings window (globally or per profile). On
 keyboards where `Ctrl+Alt+letter` collides with AltGr (such as ABNT2), Caxi warns about it.
+
+### Single-key shortcuts
+
+Each global shortcut can also be one key: a letter, a digit, F1-F24, Insert, Home, End,
+Page Up, Page Down, or **Ctrl**, **Alt**, **Shift** pressed and released on their own.
+Space, Enter, Tab, Esc, Delete, the arrows, Win and the scroll-mode keys are not accepted.
+
+Keys that could interfere with typing are **disabled automatically while typing**: whenever
+Caxi is not sure the focus is outside a text field, the key goes to the application.
+This also means:
+
+- Single keys never act in terminals, code editors, Excel, Discord, WhatsApp, Telegram,
+  Slack, Teams, Steam chat, or in the Start menu and Windows search.
+- Right after a click or another key, a single key may simply be typed. Press it again.
+- Games have no text field, so a single key *is* taken there. Disable Caxi in a profile
+  for games.
+- Only the left Alt counts (the right Alt is AltGr). Modifier taps are off with Sticky Keys.
+- Keys sent by remapping tools or the on-screen keyboard never trigger.
+- **Alt alone:** to keep the menu bar closed, Caxi presses the unassigned key code `0xE8`
+  while Alt is held (only outside text fields). This can also stop an Alt+Shift layout
+  switch made at that moment.
+
+No protection based on accessibility information is perfect: an application that reports
+its focus wrongly, or moves it without notice, can still lose a key. If that happens,
+use a combination.
 
 ## Scroll mode
 
@@ -232,7 +257,7 @@ cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
 ```
 
 On Windows, `scripts\build-local.ps1` checks the prerequisites, runs all of the above except
-`cargo audit` and writes `dist\caxi-v2.0.6.exe` with its SHA-256:
+`cargo audit` and writes `dist\caxi-v2.0.7.exe` with its SHA-256:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
@@ -268,16 +293,21 @@ by screen readers, hotkey tools and other accessibility software:
   modes the hook stops swallowing keys if Caxi itself stops responding.
 - **`SendInput`** to click an element that offers no accessible action, to send mouse-wheel
   events in scroll mode, and to reveal an auto-hidden taskbar (it sends the fixed key
-  combination Win+T; no other keys are ever injected).
+  combination Win+T). With Alt as a single-key shortcut it also sends the unassigned key
+  code `0xE8`. No other keys are injected.
 
-Global shortcuts use `RegisterHotKey`, which does not read any other keys. Caxi never asks
+- **Only if you choose a single-key shortcut:** low-level keyboard and mouse hooks that stay
+  installed while Caxi is on, because `RegisterHotKey` would take that key away from every
+  text field. They keep which keys are down right now, nothing else.
+
+Combination shortcuts and F1-F11/F13-F24 use `RegisterHotKey`. Caxi never asks
 for administrator rights: its manifest requests normal user privileges.
 
 ### How keyboard events are handled
 
 - Keystrokes are **not stored, not logged and not sent anywhere**. The hook only reacts to
   hint letters, Backspace and Esc (hint mode) or to the keys bound to scroll actions (scroll
-  mode). Every other key passes straight through to the program you are using.
+  mode), or to a configured single key. Every other key passes straight through.
 - The letters typed so far live in memory only for the few seconds of a hint session.
 - `caxi.log` records start-up, errors and the *method* used to activate an element. Since 2.0.4 it
   no longer records element names, which could include file names or message subjects.
@@ -294,8 +324,8 @@ A full review is in [docs/security-audit.md](docs/security-audit.md).
 Each release includes `SHA256SUMS.txt`. Compare the hash of the file you downloaded with it.
 
 ```powershell
-Get-FileHash .\caxi-v2.0.6.exe -Algorithm SHA256
-# compare the Hash value with the line for caxi-v2.0.6.exe in SHA256SUMS.txt
+Get-FileHash .\caxi-v2.0.7.exe -Algorithm SHA256
+# compare the Hash value with the line for caxi-v2.0.7.exe in SHA256SUMS.txt
 ```
 
 Releases are built from the tagged source by GitHub Actions, which also publishes a signed
@@ -303,7 +333,7 @@ build-provenance attestation. If you have the [GitHub CLI](https://cli.github.co
 check that the file really came from this repository's workflow:
 
 ```powershell
-gh attestation verify .\caxi-v2.0.6.exe --repo RyanBarreto/Caxi
+gh attestation verify .\caxi-v2.0.7.exe --repo RyanBarreto/Caxi
 ```
 
 A matching hash proves the file is the one the maintainers published; it does not by itself

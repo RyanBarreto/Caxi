@@ -36,7 +36,7 @@ Você não precisa saber programar nem ter uma conta no GitHub.
 1. Abra a página da [versão mais recente](https://github.com/RyanBarreto/Caxi/releases/latest).
    (Se o GitHub mostrar uma lista de versões, abra a que está no topo: é a mais nova.)
 2. Role a página até a seção **Assets**.
-3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.6.exe`).
+3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.7.exe`).
 4. Salve o executável em uma pasta que você vá manter, como `C:\Ferramentas\Caxi`. Se pretende
    iniciar o Caxi com o Windows, não o deixe em *Downloads* nem na Área de Trabalho, onde
    ele pode ser movido ou apagado.
@@ -103,6 +103,31 @@ Para desinstalar, saia do Caxi pelo ícone da bandeja e apague o `.exe`. Se voc�
 
 Todos os atalhos podem ser alterados na janela de configurações (globalmente ou por perfil).
 Em teclados em que `Ctrl+Alt+letra` colide com o AltGr (como o ABNT2), o Caxi avisa.
+
+### Atalhos de uma única tecla
+
+Cada atalho global também pode ser uma só tecla: letra, número, F1–F24, Insert, Home, End,
+Page Up, Page Down, ou **Ctrl**, **Alt**, **Shift** pressionados e soltos sozinhos.
+Espaço, Enter, Tab, Esc, Delete, setas, Win e as teclas de rolagem não são aceitos.
+
+Teclas que podem atrapalhar a escrita são **desativadas automaticamente durante a digitação**:
+se o Caxi não tiver certeza de que o foco está fora de um campo de texto, a tecla vai para o
+aplicativo. Consequências:
+
+- Nunca funcionam em terminais, editores de código, Excel, Discord, WhatsApp, Telegram,
+  Slack, Teams, chat da Steam, Menu Iniciar e Pesquisa do Windows.
+- Logo após um clique ou outra tecla, a tecla pode ser apenas digitada. Pressione de novo.
+- Jogos não têm campo de texto, então a tecla *é* capturada neles. Desative o Caxi em um
+  perfil para o jogo.
+- Só o Alt esquerdo conta (o direito é o AltGr). Com as Teclas de Aderência ligadas, Ctrl,
+  Alt e Shift sozinhos não acionam.
+- Teclas enviadas por remapeadores ou pelo teclado virtual não acionam.
+- **Alt sozinho:** para o menu do programa não abrir, o Caxi envia o código de tecla sem
+  função `0xE8` com o Alt pressionado (só fora de campos de texto). Isso também pode impedir
+  a troca de layout por Alt+Shift feita naquele instante.
+
+Nenhuma proteção baseada em acessibilidade é perfeita: um aplicativo que informe o foco
+errado, ou o mova sem avisar, ainda pode perder uma tecla. Se acontecer, use uma combinação.
 
 ## Modo de rolagem
 
@@ -238,7 +263,7 @@ cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
 ```
 
 No Windows, o `scripts\build-local.ps1` confere os pré-requisitos, executa as verificações
-acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.6.exe` com o SHA-256:
+acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.7.exe` com o SHA-256:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
@@ -266,13 +291,16 @@ A seção completa, em inglês, está no [README principal](README.md#security-a
   rede e não envia telemetria. Desde a 2.0.4, o `caxi.log` também não guarda mais o nome dos
   elementos ativados.
 - Cada versão publicada traz um arquivo `SHA256SUMS.txt`. Para conferir:
-  `Get-FileHash .\caxi-v2.0.6.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
+  `Get-FileHash .\caxi-v2.0.7.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
 - **Detecção de antivírus** e **aviso do SmartScreen** são coisas diferentes: a primeira é o
   julgamento de um produto de segurança (programas que usam hook de teclado podem gerar
   falsos positivos de aprendizado de máquina); o segundo é uma verificação de *reputação*,
   comum em programas novos ou sem assinatura, e não diz que o arquivo é malicioso.
 - Não desative o antivírus nem crie exclusões para o Caxi. Para relatar uma vulnerabilidade,
   veja o [SECURITY.md](SECURITY.md).
+
+Com um atalho de uma única tecla configurado, o hook de teclado e um hook de mouse deixam de
+ser temporários: ficam instalados enquanto o Caxi está ativo. Nada digitado é guardado.
 
 ## Estrutura do projeto
 
