@@ -2,6 +2,7 @@
 //! maths as the real overlay); the typeface is egui's, so glyph shapes differ
 //! slightly. "Testar na tela" shows the genuine overlay.
 
+use caxi_core::i18n::tr;
 use caxi_core::Appearance;
 use eframe::egui::{self, Align2, Color32, FontId, Pos2, Rect, Sense, Stroke, StrokeKind, Ui};
 
@@ -21,7 +22,7 @@ pub fn show(ui: &mut Ui, a: &Appearance) {
     p.text(
         bar.left_center() + egui::vec2(10.0, 0.0),
         Align2::LEFT_CENTER,
-        "Janela de exemplo",
+        tr("preview.window"),
         FontId::proportional(12.0),
         Color32::WHITE,
     );
@@ -42,7 +43,12 @@ pub fn show(ui: &mut Ui, a: &Appearance) {
         p.text(
             r.center(),
             Align2::CENTER_CENTER,
-            ["Abrir", "Salvar", "Excluir", "Enviar"][i],
+            tr([
+                "preview.open",
+                "preview.save",
+                "preview.delete",
+                "preview.send",
+            ][i]),
             FontId::proportional(16.0),
             Color32::WHITE,
         );
@@ -53,7 +59,7 @@ pub fn show(ui: &mut Ui, a: &Appearance) {
         p.text(
             Pos2::new(rect.left() + 14.0, y),
             Align2::LEFT_TOP,
-            "Texto da página: o conteúdo atrás da etiqueta continua legível.",
+            tr("preview.text"),
             FontId::proportional(14.0),
             Color32::from_rgb(0x22, 0x26, 0x2B),
         );

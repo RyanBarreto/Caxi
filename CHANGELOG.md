@@ -1,5 +1,70 @@
 # Changelog
 
+## [2.0.7] - Single-key shortcuts and smart typing protection
+
+Pre-alpha. Not yet tested on real Windows.
+
+### Added
+- The three global shortcuts accept a single key: A-Z, 0-9, F1-F24, Insert, Home,
+  End, Page Up, Page Down, or Ctrl, Alt, Shift tapped alone.
+- Automatic typing protection for single keys (all but F1-F11 and F13-F24): they
+  act only when the focused element is positively not a text field.
+- Terminals, code editors, spreadsheets, chat programs, Start/Search and Caxi's own
+  window are always treated as typing.
+
+### Changed
+- While a single key is configured, Caxi keeps low-level keyboard and mouse hooks
+  installed and checks the focused element about every 500 ms. See SECURITY.md.
+- Scroll mode (with typing protection) now also reacts to clicks and focus changes,
+  which narrows audit finding F-03. It uses the same hooks while the mode is on.
+
+### Compatibility
+- 2.0.6 settings load unchanged; default shortcuts are unchanged.
+- Going back to 2.0.6 after choosing a single key makes it restore that default.
+
+## [2.0.6] - Internationalization and language support
+
+Pre-alpha. Not yet tested on real Windows.
+
+### Added
+- Interface in Português (Brasil), English (United States) and Español: window, tray, file dialog titles and filters, scroll indicator, warnings and errors.
+- Automatic detection of the Windows display language; manual choice under *General → Language*, applied without restarting.
+- `language` setting (`auto`, `pt-BR`, `en-US`, `es`). 2.0.5 files load unchanged.
+- `docs/TRANSLATING.md` and checks that keep catalogs and code in step.
+
+### Changed
+- Long row labels in the settings window wrap instead of being cut with "…".
+- The scroll indicator widens to fit longer text.
+- Messages that stay on screen follow a change of language.
+- The decimal separator of the scroll indicator follows the language.
+
+## [2.0.5] - Dynamic profiles and application picker
+
+Pre-alpha. Not yet tested on real Windows.
+
+### Added
+- Website profiles now follow tab switches and navigation in the same window.
+- "+ Adicionar perfil" with separate application and website flows.
+- Application picker (running and installed programs, icons, search, filters,
+  "Procurar…").
+- Website matching with optional subdomains; "Usar site atual".
+- Profile search, per-row enable switch, in-use and conflict indicators.
+- "Perfil ativo" in the settings window and the tray.
+
+### Fixed
+- A website profile's colours, speeds or on/off state could stay applied, or not
+  apply at all, after changing tab or URL.
+- A full address pasted as a site (`https://www.youtube.com/`) never matched.
+- The path `/r/rust` also matched `/r/rustlang`.
+- A missing-glyph box appeared in place of the status dot.
+
+### Changed
+- A website profile with a path now always beats a domain-only one.
+- Path profiles match whole segments only. A 2.0.4 rule relying on a partial
+  segment (`/r/ru`) must be edited.
+- Exported profiles no longer include local program paths.
+- Duplicated profiles start disabled.
+
 ## [2.0.4] - Security, trust and distribution
 
 Transparency and hardening release. No feature was removed or changed and the

@@ -11,6 +11,60 @@ pub enum Captured {
     Cancelled,
 }
 
+/// Recognises Ctrl, Alt or Shift pressed and released on its own. Kept
+/// between frames while a shortcut is being captured.
+#[derive(Debug, Default, Clone)]
+pub struct ModifierTap {
+    held: Option<Key>,
+    spoiled: bool,
+}
+
+impl ModifierTap {
+    /// Feeds this frame's events. A lone modifier is reported on release;
+    /// anything combined with it is left to [`from_events`].
+    pub fn feed(&mut self, events: &[Event]) -> Option<Captured> {
+        for e in events {
+            match e {
+                Event::ModifiersChanged(m) => {
+                    let down: Vec<Key> = [
+                        (m.ctrl, Key::Ctrl),
+                        (m.alt, Key::Alt),
+                        (m.shift, Key::Shift),
+                    ]
+                    .into_iter()
+                    .filter_map(|(on, k)| on.then_some(k))
+                    .collect();
+                    match down[..] {
+                        [] => {
+                            let tap = std::mem::take(self);
+                            if let (Some(key), false) = (tap.held, tap.spoiled) {
+                                return Some(Captured::Hotkey(Hotkey {
+                                    ctrl: false,
+                                    alt: false,
+                                    shift: false,
+                                    win: false,
+                                    key,
+                                }));
+                            }
+                        }
+                        [key] if self.held.is_none_or(|h| h == key) => self.held = Some(key),
+                        _ => self.spoiled = true,
+                    }
+                }
+                Event::Key { .. }
+                | Event::Copy
+                | Event::Cut
+                | Event::Paste(_)
+                | Event::PointerButton { .. }
+                | Event::MouseWheel { .. }
+                | Event::WindowFocused(false) => self.spoiled = self.held.is_some(),
+                _ => {}
+            }
+        }
+        None
+    }
+}
+
 /// Looks at this frame's events; returns the first complete combination (or Esc).
 pub fn from_events(events: &[Event]) -> Option<Captured> {
     for e in events {
@@ -114,6 +168,53 @@ mod tests {
             command: ctrl,
             ..Default::default()
         }
+    }
+
+    fn changed(ctrl: bool, alt: bool, shift: bool) -> Event {
+        Event::ModifiersChanged(mods(ctrl, alt, shift))
+    }
+
+    fn lone(s: &str) -> Option<Captured> {
+        Some(Captured::Hotkey(s.parse().unwrap()))
+    }
+
+    #[test]
+    fn a_modifier_is_captured_on_release_across_frames() {
+        for (down, name) in [
+            (changed(true, false, false), "Ctrl"),
+            (changed(false, true, false), "Alt"),
+            (changed(false, false, true), "Shift"),
+        ] {
+            let mut tap = ModifierTap::default();
+            assert_eq!(tap.feed(&[down]), None);
+            assert_eq!(tap.feed(&[changed(false, false, false)]), lone(name));
+        }
+    }
+
+    #[test]
+    fn a_combination_or_interruption_is_not_a_lone_modifier() {
+        let up = changed(false, false, false);
+        let ctrl = changed(true, false, false);
+        for middle in [
+            key(egui::Key::F, mods(true, false, false)),
+            changed(true, false, true),
+            Event::Copy,
+            Event::WindowFocused(false),
+        ] {
+            let mut tap = ModifierTap::default();
+            let events = [ctrl.clone(), middle, ctrl.clone(), up.clone()];
+            assert_eq!(tap.feed(&events), None);
+            // The next clean tap works again.
+            assert_eq!(tap.feed(&[ctrl.clone(), up.clone()]), lone("Ctrl"));
+        }
+    }
+
+    #[test]
+    fn a_single_letter_is_captured_directly() {
+        assert_eq!(
+            from_events(&[key(egui::Key::Z, egui::Modifiers::NONE)]),
+            lone("Z")
+        );
     }
 
     #[test]

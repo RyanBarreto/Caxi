@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::hotkey::Hotkey;
+use crate::i18n::{LanguagePreference, Message};
 use crate::profile::{self, ProcessInfo, Profile, Resolved, SiteInfo};
 use crate::settings::Settings;
 use crate::theme::ThemeMode;
@@ -33,6 +34,9 @@ pub struct Config {
     pub taskbar_follow_up: bool,
     /// Colour scheme of the settings window (not of the hint labels).
     pub theme: ThemeMode,
+    /// Interface language: `"auto"` (follow Windows) or a language tag.
+    /// Global on purpose: profiles cannot override it.
+    pub language: LanguagePreference,
     /// The global profile: every option, used wherever no profile overrides it.
     pub global: Settings,
     pub profiles: Vec<Profile>,
@@ -48,6 +52,7 @@ impl Default for Config {
             include_taskbar: true,
             taskbar_follow_up: true,
             theme: ThemeMode::default(),
+            language: LanguagePreference::Auto,
             global: Settings::default(),
             profiles: Vec::new(),
         }
@@ -58,10 +63,32 @@ impl Default for Config {
 #[derive(Debug, Clone)]
 pub struct Loaded {
     pub config: Config,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Message>,
 }
 
 impl Config {
+    /// Whether any profile has a shortcut that needs the single-key monitor.
+    pub fn uses_single_keys(&self) -> bool {
+        let global = [
+            self.global.hint_hotkey,
+            self.global.taskbar_hotkey,
+            self.global.scroll_toggle_hotkey,
+        ];
+        let overrides = self.profiles.iter().filter(|p| p.active).flat_map(|p| {
+            [
+                p.overrides.hint_hotkey,
+                p.overrides.taskbar_hotkey,
+                p.overrides.scroll_toggle_hotkey,
+            ]
+            .into_iter()
+            .flatten()
+        });
+        global
+            .into_iter()
+            .chain(overrides)
+            .any(|h| h.needs_typing_protection())
+    }
+
     pub fn from_toml_str(s: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(s)
     }
@@ -71,21 +98,21 @@ impl Config {
     }
 
     /// Fixes invalid values everywhere and describes what changed.
-    pub fn repair(&mut self) -> Vec<String> {
+    pub fn repair(&mut self) -> Vec<Message> {
         let mut w = Vec::new();
         self.version = CONFIG_VERSION;
-        w.extend(self.global.repair("Perfil global"));
+        w.extend(self.global.repair(&Message::new("validation.who_global")));
 
         // Two global functions on the same key: the later one goes back to its default.
         let d = Settings::default();
         let g = &mut self.global;
         if g.taskbar_hotkey == g.hint_hotkey {
             g.taskbar_hotkey = d.taskbar_hotkey;
-            w.push("atalho da barra de tarefas repetido; restaurado".into());
+            w.push(Message::new("repair.taskbar_repeated"));
         }
         if g.scroll_toggle_hotkey == g.hint_hotkey || g.scroll_toggle_hotkey == g.taskbar_hotkey {
             g.scroll_toggle_hotkey = d.scroll_toggle_hotkey;
-            w.push("atalho da rolagem repetido; restaurado".into());
+            w.push(Message::new("repair.scroll_repeated"));
         }
 
         let mut seen = std::collections::HashSet::new();
@@ -94,7 +121,7 @@ impl Config {
                 p.id = profile::new_id();
                 seen.insert(p.id.clone());
             }
-            let label = format!("Perfil \"{}\"", p.name);
+            let label = Message::new("validation.who_profile").arg("name", &p.name);
             w.extend(p.overrides.repair(&label));
         }
         w
@@ -131,10 +158,11 @@ impl Config {
                 return Self::first_run(path, legacy, warnings);
             }
             Err(e) => {
-                warnings.push(format!(
-                    "could not read {}: {e}; using defaults",
-                    path.display()
-                ));
+                warnings.push(
+                    Message::new("config.read_failed")
+                        .arg("path", path.display())
+                        .arg("error", e),
+                );
                 return Loaded {
                     config: Config::default(),
                     warnings,
@@ -145,9 +173,9 @@ impl Config {
         let (mut config, mut changed) = match text.parse::<toml::Table>() {
             Err(e) => {
                 backup_bad_file(path, &mut warnings);
-                warnings.push(format!(
-                    "config file is not valid TOML ({e}); using defaults"
-                ));
+                // Only the short message: the full error quotes lines of the
+                // file (site addresses).
+                warnings.push(Message::new("config.invalid_toml").arg("error", e.message()));
                 (Config::default(), true)
             }
             Ok(table) => {
@@ -156,17 +184,16 @@ impl Config {
                     .and_then(|v| v.as_integer())
                     .unwrap_or(1);
                 if version < 2 {
-                    warnings
-                        .push("Configurações do Clickless migradas para o formato do Caxi.".into());
+                    warnings.push(Message::new("config.migrated"));
                     (migrate_v1(&table, &mut warnings), true)
                 } else {
                     match Config::from_toml_str(&text) {
                         Ok(c) => (c, false),
                         Err(strict_err) => {
                             backup_bad_file(path, &mut warnings);
-                            warnings.push(format!(
-                                "config file had errors ({strict_err}); salvaging valid fields"
-                            ));
+                            warnings.push(
+                                Message::new("config.salvaging").arg("error", strict_err.message()),
+                            );
                             (salvage(&table, &mut warnings), true)
                         }
                     }
@@ -179,34 +206,33 @@ impl Config {
         warnings.extend(repairs);
         if changed {
             if let Err(e) = config.save(path) {
-                warnings.push(format!("could not rewrite config: {e}"));
+                warnings.push(Message::new("config.rewrite_failed").arg("error", e));
             }
         }
         Loaded { config, warnings }
     }
 
-    fn first_run(path: &Path, legacy: Option<&Path>, mut warnings: Vec<String>) -> Loaded {
+    fn first_run(path: &Path, legacy: Option<&Path>, mut warnings: Vec<Message>) -> Loaded {
         let mut config = Config::default();
         if let Some(old) = legacy.filter(|p| p.exists()) {
             match fs::read_to_string(old) {
                 Ok(text) => match text.parse::<toml::Table>() {
                     Ok(table) => {
                         config = migrate_v1(&table, &mut warnings);
-                        warnings.push(format!(
-                            "Configurações importadas do Clickless ({}).",
-                            old.display()
-                        ));
+                        warnings.push(Message::new("config.imported").arg("path", old.display()));
                     }
-                    Err(e) => warnings.push(format!(
-                        "configuração antiga ilegível ({e}); usando padrões"
-                    )),
+                    Err(e) => warnings.push(Message::new("config.old_unreadable").arg("error", e)),
                 },
-                Err(e) => warnings.push(format!("não foi possível ler a configuração antiga: {e}")),
+                Err(e) => warnings.push(Message::new("config.old_read_failed").arg("error", e)),
             }
             warnings.extend(config.repair());
         }
         if let Err(e) = config.save(path) {
-            warnings.push(format!("could not create {}: {e}", path.display()));
+            warnings.push(
+                Message::new("config.create_failed")
+                    .arg("path", path.display())
+                    .arg("error", e),
+            );
         }
         Loaded { config, warnings }
     }
@@ -223,7 +249,7 @@ impl Config {
 }
 
 /// Converts a version-1 (Clickless) table. Invalid fields keep their defaults.
-pub fn migrate_v1(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
+pub fn migrate_v1(table: &toml::Table, warnings: &mut Vec<Message>) -> Config {
     let mut c = Config::default();
     if let Some(v) = table.get("alphabet").and_then(|v| v.as_str()) {
         c.global.alphabet = v.to_string();
@@ -231,7 +257,7 @@ pub fn migrate_v1(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
     if let Some(v) = table.get("hotkey").and_then(|v| v.as_str()) {
         match v.parse::<Hotkey>() {
             Ok(h) => c.global.hint_hotkey = h,
-            Err(e) => warnings.push(format!("atalho antigo inválido ({e})")),
+            Err(e) => warnings.push(Message::new("config.old_hotkey").msg("error", e.message())),
         }
     }
     if let Some(b) = table.get("enabled").and_then(|v| v.as_bool()) {
@@ -250,7 +276,7 @@ pub fn migrate_v1(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
 }
 
 /// Reads whatever top-level sections of a v2 file still parse.
-fn salvage(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
+fn salvage(table: &toml::Table, warnings: &mut Vec<Message>) -> Config {
     let mut c = Config::default();
     let one = |k: &str, v: &toml::Value| -> Option<Config> {
         let mut t = toml::Table::new();
@@ -266,7 +292,9 @@ fn salvage(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
                     for item in arr {
                         match item.clone().try_into::<Profile>() {
                             Ok(p) => c.profiles.push(p),
-                            Err(e) => warnings.push(format!("perfil inválido ignorado ({e})")),
+                            Err(e) => {
+                                warnings.push(Message::new("config.bad_profile").arg("error", e))
+                            }
                         }
                     }
                 }
@@ -300,7 +328,8 @@ fn salvage(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
                                     _ => {}
                                 }
                             } else {
-                                warnings.push(format!("seção global.{sk} inválida; usando padrão"));
+                                warnings
+                                    .push(Message::new("config.bad_section").arg("section", sk));
                             }
                         }
                     }
@@ -311,7 +340,8 @@ fn salvage(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
             | "synthetic_click_fallback"
             | "include_taskbar"
             | "taskbar_follow_up"
-            | "theme" => {
+            | "theme"
+            | "language" => {
                 if let Some(p) = one(k, v) {
                     match k.as_str() {
                         "enabled" => c.enabled = p.enabled,
@@ -321,6 +351,7 @@ fn salvage(table: &toml::Table, warnings: &mut Vec<String>) -> Config {
                         }
                         "include_taskbar" => c.include_taskbar = p.include_taskbar,
                         "theme" => c.theme = p.theme,
+                        "language" => c.language = p.language,
                         _ => c.taskbar_follow_up = p.taskbar_follow_up,
                     }
                 }
@@ -340,11 +371,11 @@ fn sibling_with_suffix(path: &Path, suffix: &str) -> PathBuf {
     path.with_file_name(name)
 }
 
-fn backup_bad_file(path: &Path, warnings: &mut Vec<String>) {
+fn backup_bad_file(path: &Path, warnings: &mut Vec<Message>) {
     let bad = sibling_with_suffix(path, ".bad");
     match fs::copy(path, &bad) {
-        Ok(_) => warnings.push(format!("original saved as {}", bad.display())),
-        Err(e) => warnings.push(format!("could not back up bad config: {e}")),
+        Ok(_) => warnings.push(Message::new("config.backup_saved").arg("path", bad.display())),
+        Err(e) => warnings.push(Message::new("config.backup_failed").arg("error", e)),
     }
 }
 
@@ -352,6 +383,10 @@ fn backup_bad_file(path: &Path, warnings: &mut Vec<String>) {
 mod tests {
     use super::*;
     use crate::hints::validate_alphabet;
+
+    fn pt(m: &Message) -> String {
+        m.render(crate::Language::PT_BR)
+    }
 
     fn temp_path(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("caxi-test-{}-{name}", std::process::id()));
@@ -379,6 +414,20 @@ mod tests {
         assert_eq!(d.global.scroll_toggle_hotkey.to_string(), "Ctrl+Alt+S");
         assert!(d.global.hotkey_conflicts().is_empty());
         assert!(validate_alphabet(&d.global.alphabet).is_ok());
+    }
+
+    #[test]
+    fn the_monitor_is_only_needed_for_single_keys() {
+        let mut c = Config::default();
+        assert!(!c.uses_single_keys());
+        c.global.hint_hotkey = "F13".parse().unwrap();
+        assert!(!c.uses_single_keys());
+        let mut p = crate::Profile::default();
+        p.overrides.taskbar_hotkey = Some("X".parse().unwrap());
+        c.profiles.push(p);
+        assert!(c.uses_single_keys());
+        c.profiles[0].active = false;
+        assert!(!c.uses_single_keys());
     }
 
     #[test]
@@ -444,7 +493,7 @@ mod tests {
         assert_eq!(c.global.hint_hotkey.to_string(), "Ctrl+Shift+Space");
         assert!(!c.enabled && c.start_with_windows && c.synthetic_click_fallback);
         assert_eq!(c.version, 2);
-        assert!(loaded.warnings.iter().any(|w| w.contains("migradas")));
+        assert!(loaded.warnings.iter().any(|w| pt(w).contains("migradas")));
         // The rewritten file is v2 and stable on the next load.
         let again = Config::load(&path);
         assert_eq!(again.config, *c);
@@ -463,7 +512,7 @@ mod tests {
         assert_eq!(loaded.config.global.alphabet, "qwerty");
         assert_eq!(loaded.config.global.hint_hotkey.to_string(), "Alt+F9");
         assert!(!loaded.config.enabled);
-        assert!(loaded.warnings.iter().any(|w| w.contains("importadas")));
+        assert!(loaded.warnings.iter().any(|w| pt(w).contains("importadas")));
         assert!(old.exists(), "the old file is never deleted");
         assert!(new.exists());
         // Second start: the new file wins, the old one is not read again.
@@ -477,12 +526,27 @@ mod tests {
         let path = temp_path("v1-bad");
         write(
             &path,
-            "alphabet = \"aa\"\nhotkey = \"A\"\nenabled = false\n",
+            "alphabet = \"aa\"\nhotkey = \"Tab\"\nenabled = false\n",
         );
         let loaded = Config::load(&path);
         assert_eq!(loaded.config.global.alphabet, "asdfghjkl");
         assert_eq!(loaded.config.global.hint_hotkey, Hotkey::DEFAULT);
         assert!(!loaded.config.enabled, "valid fields survive");
+    }
+
+    #[test]
+    fn warnings_do_not_quote_the_config_file() {
+        let dir = std::env::temp_dir().join(format!("caxi-private-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config.toml");
+        fs::write(&path, "version = 2\nurl = \"private.example/secret\n").unwrap();
+        let loaded = Config::load_with_migration(&path, None);
+        assert!(!loaded.warnings.is_empty());
+        assert!(loaded
+            .warnings
+            .iter()
+            .all(|w| crate::Language::all().all(|l| !w.render(l).contains("private.example"))));
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
@@ -555,5 +619,64 @@ mod tests {
         assert!(!c.has_site_profiles());
         c.profiles.push(Profile::new_site("YT", "youtube.com"));
         assert!(c.has_site_profiles());
+    }
+}
+
+#[cfg(test)]
+mod compat_2_0_4 {
+    use super::*;
+    use crate::profile::{Matcher, SiteInfo};
+
+    /// Shape written by 2.0.4: no `path` and no `exact_host` keys.
+    const OLD: &str = r##"
+version = 2
+enabled = true
+
+[global.scroll]
+sensitivity = 12.0
+
+[[profiles]]
+id = "p1"
+name = "Chrome"
+active = true
+[profiles.matcher.app]
+exe = "chrome.exe"
+title_contains = ""
+class_name = ""
+[profiles.overrides.appearance]
+bg_color = "#FF0000"
+
+[[profiles]]
+id = "p2"
+name = "YouTube"
+active = true
+[profiles.matcher.site]
+host = "youtube.com"
+path_prefix = ""
+[profiles.overrides.scroll]
+sensitivity = 20.0
+"##;
+
+    #[test]
+    fn loads_unchanged_and_resolves_as_before() {
+        let mut c = Config::from_toml_str(OLD).unwrap();
+        assert!(c.repair().is_empty());
+        let chrome = ProcessInfo {
+            exe: "chrome.exe".into(),
+            ..Default::default()
+        };
+        let site = SiteInfo::from_address("m.youtube.com/watch").unwrap();
+        let r = c.resolve(&chrome, Some(&site));
+        assert_eq!(r.settings.scroll.sensitivity, 20.0);
+        assert_eq!(
+            r.settings.appearance.bg_color.to_hex(),
+            "#FF0000",
+            "a site profile that only changes scrolling keeps the app's colour"
+        );
+        assert!(matches!(&c.profiles[1].matcher, Matcher::Site(s) if !s.exact_host));
+        let out = c.to_toml_string();
+        assert!(!out.contains("exact_host"), "{out}");
+        assert!(!out.contains("path = "), "{out}");
+        assert_eq!(Config::from_toml_str(&out).unwrap(), c);
     }
 }

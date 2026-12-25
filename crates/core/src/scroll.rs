@@ -5,13 +5,20 @@
 //! Units: one wheel notch = 120 units (`WHEEL_DELTA`). Positive `dy` scrolls
 //! up, positive `dx` scrolls right (Windows convention).
 
+use crate::i18n::Message;
 use serde::{Deserialize, Serialize};
 
 use crate::hotkey::Key;
 
 pub const WHEEL_DELTA: f32 = 120.0;
 pub const SPEED_COUNT: usize = 4;
-pub const SPEED_NAMES: [&str; SPEED_COUNT] = ["Lenta", "Normal", "Rápida", "Muito rápida"];
+/// Translation keys of the four speed names, slowest first.
+pub const SPEED_NAME_KEYS: [&str; SPEED_COUNT] = [
+    "speed.slow",
+    "speed.normal",
+    "speed.fast",
+    "speed.very_fast",
+];
 /// Time constant of the optional smoothing of the ramp-up.
 const SMOOTH_TAU_MS: f32 = 70.0;
 /// A tick never integrates more than this (e.g. after the thread was stalled).
@@ -147,7 +154,7 @@ impl ScrollKeys {
 
     /// Only plain keys can be used while scrolling (no function keys, which
     /// would shadow application shortcuts; no Enter/Space/Tab).
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), Message> {
         for (k, _) in self.bindings() {
             let ok = matches!(
                 k,
@@ -163,12 +170,12 @@ impl ScrollKeys {
                     | Key::End
             );
             if !ok {
-                return Err(format!("a tecla {k} não pode ser usada na rolagem"));
+                return Err(Message::new("scroll_keys.not_allowed").arg("key", k));
             }
         }
         let c = self.conflicts();
         if let Some(k) = c.first() {
-            return Err(format!("a tecla {k} está atribuída a mais de uma ação"));
+            return Err(Message::new("scroll_keys.duplicate").arg("key", k));
         }
         Ok(())
     }
@@ -231,7 +238,7 @@ impl Default for ScrollSettings {
 
 impl ScrollSettings {
     /// Clamps values into sane ranges; returns warnings for what changed.
-    pub fn repair(&mut self) -> Vec<String> {
+    pub fn repair(&mut self) -> Vec<Message> {
         let mut w = Vec::new();
         for s in self.speeds.iter_mut() {
             if !s.is_finite() || *s < 0.1 || *s > 20.0 {
@@ -239,12 +246,12 @@ impl ScrollSettings {
                 if !s.is_finite() {
                     *s = 1.0;
                 }
-                w.push("velocidade de rolagem fora do intervalo foi ajustada".into());
+                w.push(Message::new("repair.speed_range"));
             }
         }
         if (self.default_speed as usize) >= SPEED_COUNT {
             self.default_speed = 1;
-            w.push("velocidade inicial inválida; usando Normal".into());
+            w.push(Message::new("repair.default_speed"));
         }
         if !self.sensitivity.is_finite() || !(1.0..=40.0).contains(&self.sensitivity) {
             self.sensitivity = if self.sensitivity.is_finite() {
@@ -252,7 +259,7 @@ impl ScrollSettings {
             } else {
                 8.0
             };
-            w.push("sensibilidade da rolagem ajustada".into());
+            w.push(Message::new("repair.sensitivity"));
         }
         if !self.max_speed.is_finite() || !(0.5..=30.0).contains(&self.max_speed) {
             self.max_speed = if self.max_speed.is_finite() {
@@ -260,7 +267,7 @@ impl ScrollSettings {
             } else {
                 8.0
             };
-            w.push("velocidade máxima ajustada".into());
+            w.push(Message::new("repair.max_speed"));
         }
         self.accel_time_ms = self.accel_time_ms.clamp(100, 5000);
         if !(MIN_INDICATOR_DURATION_MS..=MAX_INDICATOR_DURATION_MS)
@@ -269,10 +276,10 @@ impl ScrollSettings {
             self.indicator_duration_ms = self
                 .indicator_duration_ms
                 .clamp(MIN_INDICATOR_DURATION_MS, MAX_INDICATOR_DURATION_MS);
-            w.push("tempo de exibição do indicador de rolagem ajustado".into());
+            w.push(Message::new("repair.indicator_time"));
         }
         if let Err(e) = self.keys.validate() {
-            w.push(format!("teclas de rolagem restauradas ({e})"));
+            w.push(Message::new("repair.scroll_keys").msg("error", e));
             self.keys = ScrollKeys::default();
         }
         w

@@ -5,12 +5,16 @@
 //! because UIA calls are cross-process and can block for as long as the
 //! target application takes to answer.
 
+use caxi_core::Message;
 use std::fmt;
 
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use caxi_core::shell::Settle;
-use caxi_core::{Element, Rect, Role};
+use caxi_core::{
+    classify_focus, classify_single_focus, Element, FocusControl, FocusDetails, FocusKind, Rect,
+    Role, Writability,
+};
 use windows::core::VARIANT;
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{BOOL, LPARAM, TRUE};
@@ -81,6 +85,19 @@ pub enum ActivationMethod {
     SyntheticClick,
 }
 
+impl ActivationMethod {
+    /// How the method is shown to the user. The accessibility pattern names
+    /// are technical identifiers and are not translated.
+    pub fn message(self) -> Message {
+        match self {
+            ActivationMethod::Focus => Message::new("activation.focus_only"),
+            ActivationMethod::SyntheticClick => Message::new("activation.synthetic_click"),
+            other => Message::raw(other.to_string()),
+        }
+    }
+}
+
+/// The technical (English) name, for the log.
 impl fmt::Display for ActivationMethod {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
@@ -487,7 +504,7 @@ pub fn activate(
     item: &Scanned,
     allow_synthetic_click: bool,
     context_menu: bool,
-) -> std::result::Result<ActivationMethod, String> {
+) -> std::result::Result<ActivationMethod, Message> {
     let el = &item.element;
     let caps = item.caps;
     unsafe {
@@ -495,7 +512,7 @@ pub fn activate(
             // No accessibility pattern opens a context menu: this is a real right click.
             return synthetic_click(&item.info.rect, true)
                 .map(|()| ActivationMethod::SyntheticClick)
-                .map_err(|e| format!("right click failed: {e}"));
+                .map_err(|e| Message::new("activation.right_click_failed").arg("error", e));
         }
         if item.info.role == Role::TextInput && el.SetFocus().is_ok() {
             return Ok(ActivationMethod::Focus);
@@ -575,7 +592,7 @@ pub fn activate(
                         }
                     }
                 }
-                return Err(format!("synthetic click failed: {e}"));
+                return Err(Message::new("activation.click_failed").arg("error", e));
             }
             return Ok(ActivationMethod::SyntheticClick);
         }
@@ -583,9 +600,7 @@ pub fn activate(
             return Ok(ActivationMethod::Focus);
         }
     }
-    Err("the element does not expose an action Caxi can trigger \
-         (enable the synthetic click fallback in Settings to try a mouse click)"
-        .to_string())
+    Err(Message::new("activation.no_action"))
 }
 
 /// Shell-specific order: expand/collapse (folders), legacy default action,
@@ -708,38 +723,102 @@ fn synthetic_click(rect: &Rect, right: bool) -> Result<()> {
 /// Chromium browsers (Chrome, Edge, Brave, Opera, Vivaldi…) name the address
 /// field's class `OmniboxViewViews`; Firefox exposes it with the automation id
 /// `urlbar-input`. Both are independent of the UI language and of the window
-/// title. Returns `None` when the field cannot be found (accessibility not yet
-/// enabled in the browser, full-screen mode, kiosk…): callers then fall back to
-/// the application profile.
+/// title. Returns `None` whenever the address cannot be trusted: field not
+/// found (accessibility not yet enabled, full screen, kiosk…), hidden, or
+/// being typed in. Callers then fall back to the application profile.
 pub fn read_address(automation: &IUIAutomation, hwnd: HWND) -> Option<String> {
-    unsafe {
-        let root = automation.ElementFromHandle(hwnd).ok()?;
-        let by_class = automation
-            .CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("OmniboxViewViews"))
-            .ok()?;
-        let by_id = automation
-            .CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from("urlbar-input"))
-            .ok()?;
-        let cond = automation.CreateOrCondition(&by_class, &by_id).ok()?;
+    AddressReader::default().read(automation, hwnd)
+}
+
+/// How long a window without an address field is left alone, so that the
+/// periodic check does not walk a whole page tree again and again.
+const MISSING_FOR: Duration = Duration::from_secs(3);
+
+/// [`read_address`] that remembers the address field, so repeated reads of the
+/// same window cost a property query instead of a tree search.
+#[derive(Default)]
+pub struct AddressReader {
+    cached: Option<(isize, IUIAutomationElement)>,
+    missing: Option<(isize, Instant)>,
+}
+
+impl AddressReader {
+    pub fn read(&mut self, automation: &IUIAutomation, hwnd: HWND) -> Option<String> {
+        let key = hwnd.0 as isize;
+        if let Some((w, el)) = &self.cached {
+            if *w == key {
+                match unsafe { address_value(el) } {
+                    Ok(v) => return v,
+                    Err(_) => self.cached = None, // the element went away
+                }
+            }
+        }
+        if matches!(self.missing, Some((w, at)) if w == key && at.elapsed() < MISSING_FOR) {
+            return None;
+        }
         // Chromium switches its accessibility tree on at the first UIA query, so
         // the first attempt can come back empty.
         for attempt in 0..2 {
-            if let Ok(el) = root.FindFirst(TreeScope_Descendants, &cond) {
-                if let Some(v) = pattern::<IUIAutomationValuePattern>(&el, UIA_ValuePatternId) {
-                    if let Ok(s) = v.CurrentValue() {
-                        let s = s.to_string();
-                        if !s.trim().is_empty() {
-                            return Some(s);
-                        }
-                    }
-                }
+            if let Some(el) = unsafe { find_address(automation, hwnd) } {
+                let value = unsafe { address_value(&el) }.ok().flatten();
+                self.cached = Some((key, el));
+                self.missing = None;
+                return value;
             }
             if attempt == 0 {
-                std::thread::sleep(std::time::Duration::from_millis(150));
+                std::thread::sleep(Duration::from_millis(150));
             }
         }
+        self.missing = Some((key, Instant::now()));
         None
     }
+}
+
+/// `Err`: the element is no longer usable. `Ok(None)`: not trustworthy now.
+unsafe fn address_value(el: &IUIAutomationElement) -> Result<Option<String>> {
+    if el.CurrentHasKeyboardFocus()?.as_bool() || el.CurrentIsOffscreen()?.as_bool() {
+        return Ok(None);
+    }
+    let Some(v) = pattern::<IUIAutomationValuePattern>(el, UIA_ValuePatternId) else {
+        return Ok(None);
+    };
+    let s = v.CurrentValue()?.to_string();
+    Ok((!s.trim().is_empty()).then_some(s))
+}
+
+unsafe fn find_address(automation: &IUIAutomation, hwnd: HWND) -> Option<IUIAutomationElement> {
+    let root = automation.ElementFromHandle(hwnd).ok()?;
+    let by_class = automation
+        .CreatePropertyCondition(UIA_ClassNamePropertyId, &VARIANT::from("OmniboxViewViews"))
+        .ok()?;
+    if let Ok(el) = root.FindFirst(TreeScope_Descendants, &by_class) {
+        // A web page can give its own elements any class name: the real
+        // Chromium field is never inside a document.
+        if !inside_document(automation, &el) {
+            return Some(el);
+        }
+    }
+    let by_id = automation
+        .CreatePropertyCondition(UIA_AutomationIdPropertyId, &VARIANT::from("urlbar-input"))
+        .ok()?;
+    root.FindFirst(TreeScope_Descendants, &by_id).ok()
+}
+
+unsafe fn inside_document(automation: &IUIAutomation, el: &IUIAutomationElement) -> bool {
+    let Ok(walker) = automation.ControlViewWalker() else {
+        return false;
+    };
+    let mut current = el.clone();
+    for _ in 0..32 {
+        let Ok(parent) = walker.GetParentElement(&current) else {
+            break;
+        };
+        if parent.CurrentControlType() == Ok(UIA_DocumentControlTypeId) {
+            return true;
+        }
+        current = parent;
+    }
+    false
 }
 
 // ───────────────────────── scroll areas ─────────────────────────
@@ -870,25 +949,90 @@ pub fn list_scroll_areas(automation: &IUIAutomation, hwnd: HWND) -> Vec<ScrollTa
     }
 }
 
-/// True when the focused element is a place where letters are typed.
-pub fn focus_is_text_input(automation: &IUIAutomation) -> bool {
+/// What kind of element has the keyboard focus.
+///
+/// Anything that prevents a definite answer (no focused element, an error from
+/// UI Automation) is reported as [`FocusKind::Unknown`], never as `NotText`:
+/// callers treat "unknown" as "the user may be typing".
+pub fn focus_kind(automation: &IUIAutomation) -> FocusKind {
     unsafe {
         let Ok(el) = automation.GetFocusedElement() else {
-            return false;
+            return FocusKind::Unknown;
         };
         let Ok(ct) = el.CurrentControlType() else {
-            return false;
+            return FocusKind::Unknown;
         };
-        if ct == UIA_EditControlTypeId {
-            return true;
-        }
-        if ct == UIA_DocumentControlTypeId {
-            // Rich-text editors: a document whose value can be written to.
-            if let Some(v) = pattern::<IUIAutomationValuePattern>(&el, UIA_ValuePatternId) {
-                return !v.CurrentIsReadOnly().map(|b| b.as_bool()).unwrap_or(true);
-            }
-        }
-        false
+        let value = value_writability(&el);
+        // Some editors expose a document with only a TextPattern.
+        classify_focus(focus_control(ct), value, || text_writability(&el))
+    }
+}
+
+/// What single-key shortcuts need to know about the focused element. Only the
+/// control type and whether patterns exist and are read-only are asked: never
+/// a value, a name or any text.
+pub fn single_key_focus(automation: &IUIAutomation, shell: bool) -> FocusKind {
+    unsafe {
+        let Ok(el) = automation.GetFocusedElement() else {
+            return FocusKind::Unknown;
+        };
+        let Ok(ct) = el.CurrentControlType() else {
+            return FocusKind::Unknown;
+        };
+        let control = focus_control(ct);
+        let value = value_writability(&el);
+        classify_single_focus(FocusDetails {
+            control,
+            value,
+            text: text_writability(&el),
+            text_edit: pattern::<IUIAutomationTextEditPattern>(&el, UIA_TextEditPatternId)
+                .is_some(),
+            may_be_custom_editor: ct == UIA_CustomControlTypeId
+                || ct == UIA_GroupControlTypeId
+                || ct == UIA_DataItemControlTypeId
+                || ct == UIA_TextControlTypeId,
+            opaque: ct == UIA_PaneControlTypeId || ct == UIA_WindowControlTypeId,
+            shell,
+        })
+    }
+}
+
+fn focus_control(ct: UIA_CONTROLTYPE_ID) -> FocusControl {
+    // Edit controls include password boxes.
+    if ct == UIA_EditControlTypeId {
+        FocusControl::Edit
+    } else if ct == UIA_DocumentControlTypeId {
+        FocusControl::Document
+    } else if ct == UIA_ComboBoxControlTypeId {
+        FocusControl::ComboBox
+    } else {
+        FocusControl::Other
+    }
+}
+
+unsafe fn value_writability(el: &IUIAutomationElement) -> Writability {
+    match pattern::<IUIAutomationValuePattern>(el, UIA_ValuePatternId) {
+        Some(v) => writability(v.CurrentIsReadOnly().map(|b| b.as_bool())),
+        None => Writability::NotExposed,
+    }
+}
+
+unsafe fn text_writability(el: &IUIAutomationElement) -> Writability {
+    match pattern::<IUIAutomationTextPattern>(el, UIA_TextPatternId) {
+        Some(t) => writability(
+            t.DocumentRange()
+                .and_then(|r| r.GetAttributeValue(UIA_IsReadOnlyAttributeId))
+                .and_then(|v| bool::try_from(&v)),
+        ),
+        None => Writability::NotExposed,
+    }
+}
+
+fn writability(read_only: windows::core::Result<bool>) -> Writability {
+    match read_only {
+        Ok(true) => Writability::ReadOnly,
+        Ok(false) => Writability::Writable,
+        Err(_) => Writability::Unclear,
     }
 }
 

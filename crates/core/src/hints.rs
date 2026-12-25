@@ -38,6 +38,20 @@ impl fmt::Display for AlphabetError {
 
 impl std::error::Error for AlphabetError {}
 
+impl AlphabetError {
+    /// The explanation shown to the user.
+    pub fn message(&self) -> crate::Message {
+        use crate::Message;
+        match self {
+            AlphabetError::Empty => Message::new("alphabet.empty"),
+            AlphabetError::TooShort { min } => Message::new("alphabet.too_short").arg("min", min),
+            AlphabetError::TooLong { max } => Message::new("alphabet.too_long").arg("max", max),
+            AlphabetError::InvalidChar(c) => Message::new("alphabet.invalid_char").arg("char", c),
+            AlphabetError::Duplicate(c) => Message::new("alphabet.duplicate").arg("char", c),
+        }
+    }
+}
+
 /// Validates a user-supplied alphabet and returns it normalised (lowercase,
 /// surrounding whitespace removed).
 pub fn validate_alphabet(input: &str) -> Result<String, AlphabetError> {

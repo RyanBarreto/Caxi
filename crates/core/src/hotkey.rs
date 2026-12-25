@@ -1,4 +1,5 @@
-//! Platform-independent description of a global hotkey, plus parsing,
+//! Platform-independent description of a global hotkey (a combination or a
+//! single key), plus parsing,
 //! formatting and validation. Platform crates translate [`Hotkey`] into
 //! native key codes.
 
@@ -7,7 +8,8 @@ use std::str::FromStr;
 
 use serde::{Deserialize, Serialize};
 
-/// The non-modifier key of a hotkey.
+/// The main key of a hotkey. `Ctrl`, `Alt` and `Shift` are only valid as a
+/// shortcut on their own (tap), never together with other modifiers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(try_from = "String", into = "String")]
 pub enum Key {
@@ -29,6 +31,9 @@ pub enum Key {
     Down,
     Left,
     Right,
+    Ctrl,
+    Alt,
+    Shift,
 }
 
 impl fmt::Display for Key {
@@ -50,6 +55,9 @@ impl fmt::Display for Key {
             Key::Down => f.write_str("Down"),
             Key::Left => f.write_str("Left"),
             Key::Right => f.write_str("Right"),
+            Key::Ctrl => f.write_str("Ctrl"),
+            Key::Alt => f.write_str("Alt"),
+            Key::Shift => f.write_str("Shift"),
         }
     }
 }
@@ -97,6 +105,9 @@ impl FromStr for Key {
             "down" => Key::Down,
             "left" => Key::Left,
             "right" => Key::Right,
+            "ctrl" | "control" => Key::Ctrl,
+            "alt" => Key::Alt,
+            "shift" => Key::Shift,
             _ => return Err(HotkeyError::UnknownKey(s.trim().to_string())),
         })
     }
@@ -110,8 +121,9 @@ pub enum HotkeyError {
     /// More than one non-modifier key (e.g. "Ctrl+A+B").
     MultipleKeys,
     UnknownKey(String),
-    /// A key without modifiers would hijack normal typing.
-    NeedsModifier,
+    /// A key that Windows or Caxi needs on its own (Space, Enter, Tab, Esc,
+    /// Delete, the arrows).
+    NotAllowedAlone(String),
     /// Shift alone does not make a safe hotkey (it only produces capitals).
     ShiftOnly,
     /// Combination reserved by Windows or by common behaviour.
@@ -125,7 +137,7 @@ impl fmt::Display for HotkeyError {
             HotkeyError::MissingKey => f.write_str("missing main key"),
             HotkeyError::MultipleKeys => f.write_str("more than one main key"),
             HotkeyError::UnknownKey(k) => write!(f, "unknown key '{k}'"),
-            HotkeyError::NeedsModifier => f.write_str("needs Ctrl, Alt or Win"),
+            HotkeyError::NotAllowedAlone(k) => write!(f, "{k} cannot be used on its own"),
             HotkeyError::ShiftOnly => f.write_str("Shift alone is not enough"),
             HotkeyError::Reserved(h) => write!(f, "{h} is reserved by the system"),
         }
@@ -174,15 +186,42 @@ impl Hotkey {
         self.ctrl || self.alt || self.shift || self.win
     }
 
-    /// Checks that the combination is safe to register as a global hotkey.
+    /// Ctrl, Alt or Shift tapped on its own.
+    pub fn is_modifier_tap(&self) -> bool {
+        !self.has_modifier() && matches!(self.key, Key::Ctrl | Key::Alt | Key::Shift)
+    }
+
+    /// True for single keys that could interfere with typing. They are never
+    /// given to `RegisterHotKey`: the platform watches them with a keyboard
+    /// hook and keeps them away from Caxi while a text field has the focus.
+    ///
+    /// F1-F11 and F13-F24 type nothing, so they are registered normally. F12
+    /// is reserved by Windows for debuggers in `RegisterHotKey`.
+    pub fn needs_typing_protection(&self) -> bool {
+        !self.has_modifier() && !matches!(self.key, Key::F(n) if n != 12)
+    }
+
+    /// Checks that the shortcut is safe to use as a global hotkey.
     pub fn validate(&self) -> Result<(), HotkeyError> {
         let only_shift = self.shift && !self.ctrl && !self.alt && !self.win;
         if !self.has_modifier() {
-            // Rarely used F13-F24 are fine alone; anything else would break typing.
             return match self.key {
-                Key::F(n) if n >= 13 => Ok(()),
-                _ => Err(HotkeyError::NeedsModifier),
+                Key::Char(_)
+                | Key::F(_)
+                | Key::Insert
+                | Key::Home
+                | Key::End
+                | Key::PageUp
+                | Key::PageDown
+                | Key::Ctrl
+                | Key::Alt
+                | Key::Shift => Ok(()),
+                _ => Err(HotkeyError::NotAllowedAlone(self.key.to_string())),
             };
+        }
+        // "Ctrl+Shift": two modifiers and no main key.
+        if matches!(self.key, Key::Ctrl | Key::Alt | Key::Shift) {
+            return Err(HotkeyError::MissingKey);
         }
         if only_shift && !matches!(self.key, Key::F(_)) {
             return Err(HotkeyError::ShiftOnly);
@@ -240,6 +279,16 @@ impl FromStr for Hotkey {
         if s.trim().is_empty() {
             return Err(HotkeyError::Empty);
         }
+        // A lone modifier is a shortcut of its own.
+        if let Ok(key @ (Key::Ctrl | Key::Alt | Key::Shift)) = s.parse::<Key>() {
+            return Ok(Hotkey {
+                ctrl: false,
+                alt: false,
+                shift: false,
+                win: false,
+                key,
+            });
+        }
         let (mut ctrl, mut alt, mut shift, mut win) = (false, false, false, false);
         let mut key: Option<Key> = None;
         for token in s.split('+') {
@@ -286,6 +335,22 @@ impl TryFrom<String> for Hotkey {
     type Error = HotkeyError;
     fn try_from(s: String) -> Result<Self, Self::Error> {
         s.parse()
+    }
+}
+
+impl HotkeyError {
+    /// The explanation shown to the user.
+    pub fn message(&self) -> crate::Message {
+        use crate::Message;
+        match self {
+            HotkeyError::Empty => Message::new("hotkey.empty"),
+            HotkeyError::MissingKey => Message::new("hotkey.missing_key"),
+            HotkeyError::MultipleKeys => Message::new("hotkey.multiple_keys"),
+            HotkeyError::UnknownKey(k) => Message::new("hotkey.unknown_key").arg("key", k),
+            HotkeyError::NotAllowedAlone(k) => Message::new("hotkey.not_alone").arg("key", k),
+            HotkeyError::ShiftOnly => Message::new("hotkey.shift_only"),
+            HotkeyError::Reserved(h) => Message::new("hotkey.reserved").arg("hotkey", h),
+        }
     }
 }
 
@@ -341,8 +406,10 @@ mod tests {
         assert!(Hotkey::parse_valid("Ctrl+Shift+Space").is_ok());
         assert!(Hotkey::parse_valid("Shift+F5").is_ok());
         assert!(Hotkey::parse_valid("F14").is_ok());
-        assert_eq!(Hotkey::parse_valid("F"), Err(HotkeyError::NeedsModifier));
-        assert_eq!(Hotkey::parse_valid("F5"), Err(HotkeyError::NeedsModifier));
+        assert!(matches!(
+            Hotkey::parse_valid("Space"),
+            Err(HotkeyError::NotAllowedAlone(_))
+        ));
         assert_eq!(Hotkey::parse_valid("Shift+A"), Err(HotkeyError::ShiftOnly));
         assert!(matches!(
             Hotkey::parse_valid("Alt+F4"),
@@ -356,6 +423,64 @@ mod tests {
             Hotkey::parse_valid("Win+L"),
             Err(HotkeyError::Reserved(_))
         ));
+    }
+
+    #[test]
+    fn accepts_every_requested_single_key() {
+        let mut all: Vec<String> = ('A'..='Z').chain('0'..='9').map(String::from).collect();
+        all.extend((1..=24).map(|n| format!("F{n}")));
+        for k in [
+            "Ctrl", "Alt", "Shift", "Insert", "Home", "End", "PageUp", "PageDown",
+        ] {
+            all.push(k.to_string());
+        }
+        for s in &all {
+            let h = Hotkey::parse_valid(s).unwrap_or_else(|e| panic!("{s}: {e}"));
+            assert!(!h.has_modifier(), "{s}");
+            assert_eq!(&h.to_string(), s);
+            assert_eq!(h.to_string().parse::<Hotkey>().unwrap(), h);
+        }
+    }
+
+    #[test]
+    fn keys_windows_needs_stay_unavailable_alone() {
+        for s in [
+            "Space", "Enter", "Tab", "Esc", "Delete", "Up", "Down", "Left", "Right",
+        ] {
+            assert!(
+                matches!(Hotkey::parse_valid(s), Err(HotkeyError::NotAllowedAlone(_))),
+                "{s}"
+            );
+        }
+        for s in ["Win", "Ctrl+Shift", "Ctrl+Alt"] {
+            assert_eq!(Hotkey::parse_valid(s), Err(HotkeyError::MissingKey), "{s}");
+        }
+    }
+
+    #[test]
+    fn which_shortcuts_need_typing_protection() {
+        for s in [
+            "Z", "5", "Ctrl", "Alt", "Shift", "Home", "Insert", "PageDown", "F12",
+        ] {
+            assert!(
+                Hotkey::parse_valid(s).unwrap().needs_typing_protection(),
+                "{s}"
+            );
+        }
+        for s in ["F1", "F11", "F13", "F24", "Ctrl+Z", "Alt+Z", "Ctrl+Space"] {
+            assert!(
+                !Hotkey::parse_valid(s).unwrap().needs_typing_protection(),
+                "{s}"
+            );
+        }
+    }
+
+    #[test]
+    fn single_and_combined_forms_are_distinct() {
+        let z = Hotkey::parse_valid("Z").unwrap();
+        let cz = Hotkey::parse_valid("Ctrl+Z").unwrap();
+        let csz = Hotkey::parse_valid("Ctrl+Shift+Z").unwrap();
+        assert!(z != cz && cz != csz && z != csz);
     }
 
     #[test]

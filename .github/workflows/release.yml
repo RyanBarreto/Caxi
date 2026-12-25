@@ -1,0 +1,107 @@
+name: Release
+
+# Official builds. Push a tag such as v2.0.5 (it must match the version in
+# Cargo.toml) and this workflow builds caxi.exe from that exact commit on a
+# GitHub-hosted Windows runner, computes SHA-256 checksums, creates a signed
+# build-provenance attestation, and prepares a DRAFT release for the
+# maintainer to review and publish.
+#
+# "workflow_dispatch" is a dry run: it builds, hashes and attests, but never
+# creates a release. Nothing here ever publishes: a release stays a draft until
+# the maintainer publishes it.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-latest
+    permissions:
+      contents: read
+      id-token: write       # lets GitHub issue the short-lived signing identity
+      attestations: write   # stores the provenance attestation
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the version from Cargo.toml
+        id: meta
+        shell: pwsh
+        run: |
+          $m = Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1
+          $ver = $m.Matches[0].Groups[1].Value
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$ver") {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $ver"
+          }
+          "version=$ver" >> $env:GITHUB_OUTPUT
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+          components: rustfmt, clippy
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --all-targets --locked --target x86_64-pc-windows-msvc -- -D warnings
+      - run: cargo test --workspace --locked --target x86_64-pc-windows-msvc
+      - run: cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
+
+      - name: Stage release files and compute SHA-256
+        shell: pwsh
+        run: |
+          $ver = "${{ steps.meta.outputs.version }}"
+          New-Item -ItemType Directory -Path dist | Out-Null
+          Copy-Item target/x86_64-pc-windows-msvc/release/caxi.exe "dist/caxi-v$ver.exe"
+          # No CRLF conversion: the archive holds the files exactly as committed.
+          git -c core.autocrlf=false -c core.eol=lf archive --format=zip --prefix="caxi-source-v$ver/" -o "dist/caxi-source-v$ver.zip" HEAD
+          if ($LASTEXITCODE -ne 0) { throw "git archive failed" }
+          $lines = Get-ChildItem dist | Sort-Object Name | ForEach-Object {
+            "$((Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower())  $($_.Name)"
+          }
+          # LF line endings so `sha256sum -c` also works on Linux/macOS.
+          [IO.File]::WriteAllText("$PWD/dist/SHA256SUMS.txt", (($lines -join "`n") + "`n"))
+          Get-Content dist/SHA256SUMS.txt | Tee-Object -FilePath $env:GITHUB_STEP_SUMMARY -Append
+
+      - name: Attest build provenance
+        # Artifact attestations need a public repository (or GitHub Enterprise).
+        if: github.event.repository.private == false
+        uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/caxi-v${{ steps.meta.outputs.version }}.exe
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: caxi-release-files
+          path: dist/*
+          if-no-files-found: error
+
+  # Kept separate from the build so the job that compiles code never holds
+  # write access to the repository's releases.
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      # Only for the release notes file; no credentials are kept on disk.
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@v8
+        with:
+          name: caxi-release-files
+          path: dist
+      - name: Create a draft release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" dist/* \
+            --draft --verify-tag \
+            --title "Caxi ${GITHUB_REF_NAME}" \
+            --notes-file "docs/release-notes-${GITHUB_REF_NAME}.md"
