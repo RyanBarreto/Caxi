@@ -33,7 +33,7 @@ empty `main`. The delivered `build.rs` is unchanged.
 |---|---|---|---|---|
 | F-01 | **Medium** | Confirmed | Race at scroll-mode start: the hook is live before the focus is known | Fixed |
 | F-02 | **Medium** | Confirmed | Focus detection fails *open*: UI Automation error, missing UIA, or a hung probe all meant "not typing" | Fixed |
-| F-03 | Low | Confirmed (design limit) | Up to ~0.5 s plus probe latency after clicking into a field | **Open**, documented |
+| F-03 | Low | Confirmed (design limit) | Up to ~0.5 s plus probe latency after clicking into a field | **Reduced** in 2.0.7, not closed |
 | F-04 | Medium (documentation) | Confirmed | The 20 s / 90 s limits exist only in hint mode, not in scroll mode; the previous audit and README blur this | Docs fixed; behavior intentionally unchanged |
 | F-05 | Low–Medium | Confirmed | Settings or site-profile change during scroll mode did not rebind the hook keys, left a stale pause, and did not end the mode when Caxi became disabled for the window; capturing a shortcut did not end a running mode | Fixed |
 | F-06 | Low (documentation) | Confirmed | Caxi injects a fixed `Win+T` key combination; the previous audit says no keystrokes are injected | Docs fixed; behavior unchanged |
@@ -104,6 +104,12 @@ text field, a mode key typed before the next probe answers is still consumed
 is impossible (UI Automation must not run in a low-level hook callback), and a
 focus-change event subscription was judged too large a change to make without
 Windows testing. Not changed. Manual test in `testing-windows.md` S.
+
+*2.0.7 update (not verified on Windows).* Clicks, delivered keys and focus events now void
+the known focus at once, and answers to older questions are discarded. For single-key
+shortcuts the key then passes through until a new answer, asked at least 120 ms later.
+Remaining: an application that moves focus more than 120 ms after the input, without any
+focus event, or reports a wrong element.
 
 ### F-04 — Timeouts: hint mode versus scroll mode (Medium as documentation, Confirmed)
 
