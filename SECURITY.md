@@ -52,6 +52,17 @@ disable your antivirus or add exclusions on Caxi's account.
 - `%APPDATA%\Caxi\caxi.log` holds events and errors. It can contain file paths
   (and so your Windows user name). Review it before attaching it to an issue.
 
+## Single-key shortcuts (2.0.7)
+
+Only when such a shortcut is configured (or during scroll mode with typing protection)
+Caxi installs `WH_KEYBOARD_LL`, `WH_MOUSE_LL` and two out-of-context WinEvent hooks, on a
+dedicated thread. In memory: which keys are down, and whether the focused element accepts
+text. The hooks write no log and no history. Mouse coordinates are not read. From UI
+Automation only the control type and pattern read-only flags are read, never values or
+text. No DLL is injected, no driver, no administrator rights, no network. The only new
+synthetic input is key code `0xE8` for a lone Alt. A program with keyboard and mouse hooks
+may draw more antivirus heuristics; this was not tested.
+
 ## Known limitations
 
 - Typing protection is checked about every 0.5 s. A scroll key typed right after
