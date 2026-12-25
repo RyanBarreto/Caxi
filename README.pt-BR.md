@@ -36,7 +36,7 @@ Você não precisa saber programar nem ter uma conta no GitHub.
 1. Abra a página da [versão mais recente](https://github.com/RyanBarreto/Caxi/releases/latest).
    (Se o GitHub mostrar uma lista de versões, abra a que está no topo: é a mais nova.)
 2. Role a página até a seção **Assets**.
-3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.4.exe`).
+3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.7.exe`).
 4. Salve o executável em uma pasta que você vá manter, como `C:\Ferramentas\Caxi`. Se pretende
    iniciar o Caxi com o Windows, não o deixe em *Downloads* nem na Área de Trabalho, onde
    ele pode ser movido ou apagado.
@@ -104,6 +104,31 @@ Para desinstalar, saia do Caxi pelo ícone da bandeja e apague o `.exe`. Se voc�
 Todos os atalhos podem ser alterados na janela de configurações (globalmente ou por perfil).
 Em teclados em que `Ctrl+Alt+letra` colide com o AltGr (como o ABNT2), o Caxi avisa.
 
+### Atalhos de uma única tecla
+
+Cada atalho global também pode ser uma só tecla: letra, número, F1–F24, Insert, Home, End,
+Page Up, Page Down, ou **Ctrl**, **Alt**, **Shift** pressionados e soltos sozinhos.
+Espaço, Enter, Tab, Esc, Delete, setas, Win e as teclas de rolagem não são aceitos.
+
+Teclas que podem atrapalhar a escrita são **desativadas automaticamente durante a digitação**:
+se o Caxi não tiver certeza de que o foco está fora de um campo de texto, a tecla vai para o
+aplicativo. Consequências:
+
+- Nunca funcionam em terminais, editores de código, Excel, Discord, WhatsApp, Telegram,
+  Slack, Teams, chat da Steam, Menu Iniciar e Pesquisa do Windows.
+- Logo após um clique ou outra tecla, a tecla pode ser apenas digitada. Pressione de novo.
+- Jogos não têm campo de texto, então a tecla *é* capturada neles. Desative o Caxi em um
+  perfil para o jogo.
+- Só o Alt esquerdo conta (o direito é o AltGr). Com as Teclas de Aderência ligadas, Ctrl,
+  Alt e Shift sozinhos não acionam.
+- Teclas enviadas por remapeadores ou pelo teclado virtual não acionam.
+- **Alt sozinho:** para o menu do programa não abrir, o Caxi envia o código de tecla sem
+  função `0xE8` com o Alt pressionado (só fora de campos de texto). Isso também pode impedir
+  a troca de layout por Alt+Shift feita naquele instante.
+
+Nenhuma proteção baseada em acessibilidade é perfeita: um aplicativo que informe o foco
+errado, ou o mova sem avisar, ainda pode perder uma tecla. Se acontecer, use uma combinação.
+
 ## Modo de rolagem
 
 | Tecla | Função |
@@ -133,19 +158,45 @@ quando um campo de texto tem o foco.
   versões anteriores continuam sendo carregadas. Se existir um `%APPDATA%\Clickless\config.toml`
   (o Caxi se chamava Clickless), ele é importado uma vez e nunca é modificado.
 
+## Idiomas
+
+A interface está disponível em **Português (Brasil)**, **English (United States)** e **Español**.
+
+- **Detecção automática.** Por padrão (`language = "auto"`) o Caxi lê o idioma de exibição do Windows a cada inicialização, sem rede e sem privilégios de administrador. Qualquer variante de português usa Português (Brasil), de inglês usa English e de espanhol usa Español. Sem idioma suportado, ou se a leitura falhar, usa inglês.
+- **Escolha manual.** *Geral → Idioma*. A mudança vale na hora e fica salva. A escolha manual sempre vence o Windows.
+- **Voltar ao automático.** Escolha *Automático (Windows)* no mesmo menu.
+- **Contribuir com traduções.** Veja [docs/TRANSLATING.md](docs/TRANSLATING.md).
+
 ## Perfis por aplicativo e site
 
-Em **Perfis** você cria, edita, duplica, exclui, importa e exporta perfis. A prioridade é
-**site > aplicativo > global**, e cada perfil só sobrescreve o que você marcar como
-*Personalizar*; o resto é herdado.
+**Criar um perfil de aplicativo:** *Perfis* > **+ Adicionar perfil** > **Aplicativo**. Escolha o
+programa na lista (pesquise pelo nome ou pelo executável) ou use **Procurar…** para selecionar
+qualquer `.exe`, inclusive portátil. Nada é executado. Personalize e clique em **Aplicar**.
 
-- Um perfil pode alterar a aparência, as letras, o tamanho das etiquetas, os atalhos, as
-  velocidades e o comportamento da rolagem, ou desativar o Caxi naquele contexto.
-- **Perfis de aplicativo** usam o nome do executável (opcionalmente o título e a classe da janela).
-- **Perfis de site** usam o endereço lido da **barra de endereços** do navegador via UI
-  Automation (Chrome, Edge, Firefox, Brave, Opera, Vivaldi...), **nunca só o título da janela**.
-  Funcionam por domínio (inclui subdomínios) e prefixo de caminho (`reddit.com` + `/r/rust`).
-- Modelos prontos: Explorador de Arquivos, Chrome, Edge, Firefox, YouTube, Reddit, GitHub.
+**Criar um perfil de site:** **+ Adicionar perfil** > **Site**. Digite ou cole um endereço
+(`youtube.com`, `https://github.com/usuario`) ou use **Usar site atual**. Escolha o site todo ou só
+aquele caminho e as páginas abaixo dele, com ou sem subdomínios. Clique em **Aplicar**.
+
+**Ativação automática:** o perfil acompanha a janela em primeiro plano e, nos navegadores, também a
+troca de abas e a navegação. Não é preciso reiniciar nem escolher nada. O perfil ativo aparece nas
+configurações e no menu da bandeja.
+
+**Prioridade:** site com caminho (o mais longo vence) > site por domínio > aplicativo > global.
+Entre alvos iguais vence o primeiro da lista, que mostra um aviso.
+
+**Herança:** o perfil altera só o que você marcar como *Personalizar*; o resto vem das camadas de
+baixo. O perfil global nunca é modificado. Só um perfil de site vale por vez (dois perfis de site
+não se somam).
+
+**Navegadores:** Chrome, Edge, Firefox, Brave, Opera, Vivaldi, Chromium, LibreWolf, Zen, Waterfox e
+Arc são reconhecidos. A detecção foi feita para navegadores baseados em Chromium e para o Firefox e
+**ainda não foi verificada em Windows real na 2.0.5**; veja [docs/testing-windows.md](docs/testing-windows.md).
+
+**Privacidade da identificação de sites:** a barra de endereços é lida por UI Automation só enquanto
+um navegador está em primeiro plano e existe um perfil de site habilitado (ou uma vez, quando você
+clica em *Usar site atual*). O endereço fica apenas na memória: não vai para o log, não é gravado
+nem enviado. Só as regras que você cria são salvas. Um programa escolhido na lista também salva o
+caminho completo (para o ícone) no `config.toml`; a exportação de perfis o remove.
 
 ## Compatibilidade e limitações conhecidas
 
@@ -158,15 +209,22 @@ Em **Perfis** você cria, edita, duplica, exclui, importa e exporta perfis. A pr
   ficar incompletas.
 - Janelas de programas **executados como administrador** não podem ser lidas nem
   controladas por um Caxi comum (limitação do Windows, UIPI).
-- Atalhos globais por perfil valem para **aplicativos**, não para **sites**: o Windows
-  registra um atalho global por vez e não sabe em qual site você está. Perfis de site herdam
-  os atalhos do perfil do navegador.
-- A leitura do endereço depende de o navegador expor a barra de endereços à acessibilidade;
-  sem isso o Caxi usa o perfil do aplicativo. Não há extensão de navegador.
+- Atalhos globais por perfil valem para **aplicativos**, não para **sites**: perfis de site herdam
+  os atalhos globais do perfil do navegador.
+- A leitura do endereço depende de o navegador expor a barra à acessibilidade. Com a barra oculta
+  (tela cheia, quiosque, modo aplicativo) ou enquanto você digita nela, vale o perfil do
+  aplicativo. Não há extensão de navegador.
+- A troca de aba costuma ser percebida em uma fração de segundo; uma página que muda o endereço
+  sem mudar o título pode levar cerca de 1 s.
+- Um texto digitado na barra e deixado lá sem Enter pode ser lido como o endereço atual até você
+  pressionar Esc.
+- Com perfis de site habilitados, os navegadores ligam o suporte a acessibilidade, o que pode
+  custar um pouco de memória e CPU a eles.
 - A pausa automática da rolagem em campos de texto é verificada a cada ~0,5 s. Ao iniciar o modo, e sempre que o Caxi não conseguir identificar o campo em foco, as teclas passam para o aplicativo até haver uma resposta confirmada. Logo depois de você clicar em um campo, ainda pode haver até ~0,5 s em que uma tecla do modo é consumida.
 - A prévia dentro da janela usa a fonte do egui (cores e opacidades exatas, glifos
   ligeiramente diferentes); *Testar na tela* mostra o resultado real.
-- Aplicativos UWP aparecem como `ApplicationFrameHost.exe` para fins de perfil.
+- Aplicativos UWP aparecem como `ApplicationFrameHost.exe` para fins de perfil, e apps da
+  Microsoft Store podem não aparecer na lista enquanto não estiverem abertos.
 - Alguns aplicativos não expõem bem seus elementos às ferramentas de acessibilidade e podem
   ser etiquetados só em parte. Veja [docs/compatibility.md](docs/compatibility.md) e, se
   encontrar um, abra uma issue com o modelo *App compatibility report*.
@@ -205,7 +263,7 @@ cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
 ```
 
 No Windows, o `scripts\build-local.ps1` confere os pré-requisitos, executa as verificações
-acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.4.exe` com o SHA-256:
+acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.7.exe` com o SHA-256:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
@@ -233,13 +291,16 @@ A seção completa, em inglês, está no [README principal](README.md#security-a
   rede e não envia telemetria. Desde a 2.0.4, o `caxi.log` também não guarda mais o nome dos
   elementos ativados.
 - Cada versão publicada traz um arquivo `SHA256SUMS.txt`. Para conferir:
-  `Get-FileHash .\caxi-v2.0.4.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
+  `Get-FileHash .\caxi-v2.0.7.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
 - **Detecção de antivírus** e **aviso do SmartScreen** são coisas diferentes: a primeira é o
   julgamento de um produto de segurança (programas que usam hook de teclado podem gerar
   falsos positivos de aprendizado de máquina); o segundo é uma verificação de *reputação*,
   comum em programas novos ou sem assinatura, e não diz que o arquivo é malicioso.
 - Não desative o antivírus nem crie exclusões para o Caxi. Para relatar uma vulnerabilidade,
   veja o [SECURITY.md](SECURITY.md).
+
+Com um atalho de uma única tecla configurado, o hook de teclado e um hook de mouse deixam de
+ser temporários: ficam instalados enquanto o Caxi está ativo. Nada digitado é guardado.
 
 ## Estrutura do projeto
 

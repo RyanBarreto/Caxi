@@ -1,6 +1,7 @@
 //! Translation between Caxi key types and Windows virtual-key codes.
 //! Pure functions, so they are unit-tested on every platform.
 
+use caxi_core::single::{Physical, Trigger};
 use caxi_core::{Hotkey, Key};
 
 pub const MOD_ALT: u32 = 0x0001;
@@ -32,6 +33,10 @@ pub fn vk_code(key: Key) -> u32 {
         Key::Up => 0x26,
         Key::Right => 0x27,
         Key::Down => 0x28,
+        // Side-neutral codes; the keyboard hook tells left from right.
+        Key::Shift => 0x10,
+        Key::Ctrl => 0x11,
+        Key::Alt => 0x12,
     }
 }
 
@@ -66,6 +71,36 @@ pub fn hint_char(vk: u32) -> Option<char> {
 /// otherwise the target application would think Ctrl/Alt/Shift/Win is stuck.
 pub fn is_modifier_vk(vk: u32) -> bool {
     matches!(vk, 0x10 | 0x11 | 0x12 | 0xA0..=0xA5 | 0x5B | 0x5C)
+}
+
+/// What a key event means for single-key shortcuts.
+///
+/// AltGr arrives as a left Ctrl with scan code `0x21D` followed by the right
+/// Alt, so neither of them may ever count as a shortcut. Windows also invents
+/// Shift events (scan codes `0x22A`, `0x236`) around numeric-pad keys.
+pub fn physical_key(vk: u32, scan: u32) -> Physical {
+    match vk {
+        0x10 | 0xA0 | 0xA1 if scan == 0x22A || scan == 0x236 => Physical::OtherModifier,
+        0x10 | 0xA0 | 0xA1 => Physical::Shift,
+        0x11 | 0xA2 if scan == 0x21D => Physical::OtherModifier,
+        0x11 | 0xA2 | 0xA3 => Physical::Ctrl,
+        0x12 | 0xA4 => Physical::Alt,
+        0xA5 | 0x5B | 0x5C => Physical::OtherModifier,
+        _ => Physical::Key,
+    }
+}
+
+/// The hook binding for a shortcut that needs typing protection.
+pub fn trigger(h: &Hotkey) -> Option<Trigger> {
+    if !h.needs_typing_protection() {
+        return None;
+    }
+    Some(match h.key {
+        Key::Ctrl => Trigger::Ctrl,
+        Key::Alt => Trigger::Alt,
+        Key::Shift => Trigger::Shift,
+        key => Trigger::Key(u8::try_from(vk_code(key)).ok()?),
+    })
 }
 
 /// `wParam` of `WM_MOUSEWHEEL` / `WM_MOUSEHWHEEL`: wheel delta in the high word
@@ -143,5 +178,26 @@ mod tests {
             assert!(is_modifier_vk(vk));
         }
         assert!(!is_modifier_vk(0x41));
+    }
+
+    #[test]
+    fn alt_gr_and_fake_shift_are_never_shortcut_modifiers() {
+        assert_eq!(physical_key(0xA2, 0x21D), Physical::OtherModifier);
+        assert_eq!(physical_key(0xA5, 0x38), Physical::OtherModifier);
+        assert_eq!(physical_key(0xA0, 0x22A), Physical::OtherModifier);
+        assert_eq!(physical_key(0xA2, 0x1D), Physical::Ctrl);
+        assert_eq!(physical_key(0xA3, 0x1D), Physical::Ctrl);
+        assert_eq!(physical_key(0xA4, 0x38), Physical::Alt);
+        assert_eq!(physical_key(0x5A, 0x2C), Physical::Key);
+    }
+
+    #[test]
+    fn only_protected_shortcuts_go_to_the_hook() {
+        let t = |s: &str| trigger(&s.parse().unwrap());
+        assert_eq!(t("Z"), Some(Trigger::Key(0x5A)));
+        assert_eq!(t("Ctrl"), Some(Trigger::Ctrl));
+        assert_eq!(t("F12"), Some(Trigger::Key(0x7B)));
+        assert_eq!(t("F13"), None);
+        assert_eq!(t("Ctrl+Z"), None);
     }
 }

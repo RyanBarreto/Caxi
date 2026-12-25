@@ -7,6 +7,7 @@ use crate::appearance::Appearance;
 use crate::color::Rgb;
 use crate::hints::validate_alphabet;
 use crate::hotkey::Hotkey;
+use crate::i18n::Message;
 use crate::scroll::{ScrollDelivery, ScrollKeys, ScrollSettings, SPEED_COUNT};
 
 pub const DEFAULT_ALPHABET: &str = "asdfghjkl";
@@ -151,25 +152,25 @@ impl Overrides {
     }
 
     /// Drops or fixes invalid values. `inherited` is what the override sits on.
-    pub fn repair(&mut self, label: &str) -> Vec<String> {
+    pub fn repair(&mut self, label: &Message) -> Vec<Message> {
         let mut w = Vec::new();
         if let Some(a) = &self.alphabet {
             match validate_alphabet(a) {
                 Ok(v) => self.alphabet = Some(v),
                 Err(e) => {
-                    w.push(format!("{label}: letras das etiquetas ignoradas ({e})"));
+                    w.push(problem("repair.letters_ignored", label, e.message()));
                     self.alphabet = None;
                 }
             }
         }
         for (name, slot) in [
-            ("atalho das etiquetas", &mut self.hint_hotkey),
-            ("atalho da barra de tarefas", &mut self.taskbar_hotkey),
-            ("atalho da rolagem", &mut self.scroll_toggle_hotkey),
+            ("repair.hint_ignored", &mut self.hint_hotkey),
+            ("repair.taskbar_ignored", &mut self.taskbar_hotkey),
+            ("repair.scroll_ignored", &mut self.scroll_toggle_hotkey),
         ] {
             if let Some(h) = slot {
                 if let Err(e) = h.validate() {
-                    w.push(format!("{label}: {name} ignorado ({e})"));
+                    w.push(problem(name, label, e.message()));
                     *slot = None;
                 }
             }
@@ -179,7 +180,7 @@ impl Overrides {
         self.appearance.apply_to(&mut a);
         let mut clamped = a.clone();
         if clamped.clamp() {
-            w.push(format!("{label}: valores de aparência ajustados"));
+            w.push(Message::new("repair.appearance_values").msg("who", label.clone()));
             let o = &mut self.appearance;
             macro_rules! fix {
                 ($($f:ident),*) => { $( if o.$f.is_some() { o.$f = Some(clamped.$f.clone()); } )* };
@@ -199,7 +200,7 @@ impl Overrides {
         let before = s.clone();
         let sw = s.repair();
         if s != before {
-            w.extend(sw.into_iter().map(|m| format!("{label}: {m}")));
+            w.extend(sw.into_iter().map(|m| with_label(label, m)));
             let o = &mut self.scroll;
             macro_rules! fix {
                 ($($f:ident),*) => { $( if o.$f.is_some() { o.$f = Some(s.$f.clone()); } )* };
@@ -218,6 +219,19 @@ impl Overrides {
     }
 }
 
+fn problem(key: &'static str, who: &Message, error: Message) -> Message {
+    Message::new(key)
+        .msg("who", who.clone())
+        .msg("error", error)
+}
+
+fn with_label(who: &Message, detail: Message) -> Message {
+    Message::new("repair.with_who")
+        .msg("who", who.clone())
+        .msg("detail", detail)
+}
+
+/// Two functions (translation keys `a` and `b`) sharing one shortcut.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HotkeyConflict {
     pub a: &'static str,
@@ -227,52 +241,79 @@ pub struct HotkeyConflict {
 
 impl Settings {
     /// Fixes invalid values in place and describes what was changed.
-    pub fn repair(&mut self, label: &str) -> Vec<String> {
+    pub fn repair(&mut self, label: &Message) -> Vec<Message> {
         let mut w = Vec::new();
         let d = Settings::default();
         match validate_alphabet(&self.alphabet) {
             Ok(a) => self.alphabet = a,
             Err(e) => {
-                w.push(format!("{label}: letras redefinidas ({e})"));
+                w.push(problem("repair.letters_reset", label, e.message()));
                 self.alphabet = d.alphabet.clone();
             }
         }
         for (name, slot, def) in [
-            ("atalho das etiquetas", &mut self.hint_hotkey, d.hint_hotkey),
+            ("repair.hint_reset", &mut self.hint_hotkey, d.hint_hotkey),
             (
-                "atalho da barra de tarefas",
+                "repair.taskbar_reset",
                 &mut self.taskbar_hotkey,
                 d.taskbar_hotkey,
             ),
             (
-                "atalho da rolagem",
+                "repair.scroll_reset",
                 &mut self.scroll_toggle_hotkey,
                 d.scroll_toggle_hotkey,
             ),
         ] {
             if let Err(e) = slot.validate() {
-                w.push(format!("{label}: {name} redefinido ({e})"));
+                w.push(problem(name, label, e.message()));
                 *slot = def;
             }
         }
         if self.appearance.clamp() {
-            w.push(format!("{label}: aparência ajustada"));
+            w.push(Message::new("repair.appearance").msg("who", label.clone()));
         }
         w.extend(
             self.scroll
                 .repair()
                 .into_iter()
-                .map(|m| format!("{label}: {m}")),
+                .map(|m| with_label(label, m)),
         );
+        for (function, hotkey) in self.single_key_scroll_clashes() {
+            let (slot, def) = match function {
+                "validation.function_hint" => (&mut self.hint_hotkey, d.hint_hotkey),
+                "validation.function_taskbar" => (&mut self.taskbar_hotkey, d.taskbar_hotkey),
+                _ => (&mut self.scroll_toggle_hotkey, d.scroll_toggle_hotkey),
+            };
+            *slot = def;
+            w.push(
+                Message::new("repair.single_scroll")
+                    .msg("who", label.clone())
+                    .arg("hotkey", hotkey),
+            );
+        }
         w
+    }
+
+    /// Single-key shortcuts that are also a scroll-mode key. While the mode
+    /// is on, the key scrolls, so the shortcut could never be relied on.
+    pub fn single_key_scroll_clashes(&self) -> Vec<(&'static str, Hotkey)> {
+        let scroll: Vec<_> = self.scroll.keys.bindings().iter().map(|b| b.0).collect();
+        [
+            ("validation.function_hint", self.hint_hotkey),
+            ("validation.function_taskbar", self.taskbar_hotkey),
+            ("validation.function_scroll", self.scroll_toggle_hotkey),
+        ]
+        .into_iter()
+        .filter(|(_, h)| !h.has_modifier() && scroll.contains(&h.key))
+        .collect()
     }
 
     /// Pairs of functions that were given the same global shortcut.
     pub fn hotkey_conflicts(&self) -> Vec<HotkeyConflict> {
         let list = [
-            ("etiquetas", self.hint_hotkey),
-            ("barra de tarefas", self.taskbar_hotkey),
-            ("rolagem", self.scroll_toggle_hotkey),
+            ("validation.function_hint", self.hint_hotkey),
+            ("validation.function_taskbar", self.taskbar_hotkey),
+            ("validation.function_scroll", self.scroll_toggle_hotkey),
         ];
         let mut out = Vec::new();
         for i in 0..list.len() {
@@ -336,12 +377,12 @@ mod tests {
     fn invalid_overrides_are_dropped_or_clamped() {
         let mut o = Overrides {
             alphabet: Some("aa".into()),
-            hint_hotkey: Some("F".parse().unwrap()),
+            hint_hotkey: Some("Tab".parse().unwrap()),
             ..Default::default()
         };
         o.appearance.font_size = Some(200);
         o.scroll.sensitivity = Some(-1.0);
-        let w = o.repair("Perfil X");
+        let w = o.repair(&Message::raw("Perfil X"));
         assert!(w.len() >= 3, "{w:?}");
         assert_eq!(o.alphabet, None);
         assert_eq!(o.hint_hotkey, None);
@@ -357,19 +398,54 @@ mod tests {
         };
         let c = s.hotkey_conflicts();
         assert_eq!(c.len(), 1);
-        assert_eq!((c[0].a, c[0].b), ("etiquetas", "barra de tarefas"));
+        assert_eq!(
+            (c[0].a, c[0].b),
+            ("validation.function_hint", "validation.function_taskbar")
+        );
         assert!(Settings::default().hotkey_conflicts().is_empty());
+    }
+
+    #[test]
+    fn single_keys_coexist_with_combinations_but_not_with_scroll_keys() {
+        let mut s = Settings {
+            hint_hotkey: "Z".parse().unwrap(),
+            taskbar_hotkey: "Ctrl+Z".parse().unwrap(),
+            scroll_toggle_hotkey: "Ctrl+Shift+Z".parse().unwrap(),
+            ..Default::default()
+        };
+        assert!(s.hotkey_conflicts().is_empty());
+        assert!(s.single_key_scroll_clashes().is_empty());
+        s.taskbar_hotkey = "Z".parse().unwrap();
+        assert_eq!(s.hotkey_conflicts().len(), 1);
+        // J scrolls down by default.
+        s.taskbar_hotkey = "J".parse().unwrap();
+        assert_eq!(s.single_key_scroll_clashes().len(), 1);
+        assert!(!s.repair(&Message::raw("Global")).is_empty());
+        assert_eq!(s.taskbar_hotkey, Settings::default().taskbar_hotkey);
+        assert_eq!(s.hint_hotkey.to_string(), "Z");
+    }
+
+    #[test]
+    fn single_key_settings_survive_a_save_and_load() {
+        let s = Settings {
+            hint_hotkey: "Ctrl".parse().unwrap(),
+            taskbar_hotkey: "X".parse().unwrap(),
+            scroll_toggle_hotkey: "PageDown".parse().unwrap(),
+            ..Default::default()
+        };
+        let text = toml::to_string(&s).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
     }
 
     #[test]
     fn settings_repair_restores_defaults() {
         let mut s = Settings {
             alphabet: "!!".into(),
-            hint_hotkey: "A".parse().unwrap(),
+            hint_hotkey: "Space".parse().unwrap(),
             ..Default::default()
         };
         s.appearance.bg_opacity = 200;
-        let w = s.repair("Global");
+        let w = s.repair(&Message::raw("Global"));
         assert!(w.len() >= 3);
         assert_eq!(s, Settings::default());
     }
@@ -412,12 +488,12 @@ mod tests {
     fn invalid_indicator_duration_in_a_profile_is_clamped() {
         let mut o = Overrides::default();
         o.scroll.indicator_duration_ms = Some(60_000);
-        let w = o.repair("Perfil X");
+        let w = o.repair(&Message::raw("Perfil X"));
         assert!(!w.is_empty());
         assert_eq!(o.scroll.indicator_duration_ms, Some(10_000));
         let mut o = Overrides::default();
         o.scroll.indicator_duration_ms = Some(10);
-        o.repair("Perfil X");
+        o.repair(&Message::raw("Perfil X"));
         assert_eq!(o.scroll.indicator_duration_ms, Some(1_000));
     }
 }

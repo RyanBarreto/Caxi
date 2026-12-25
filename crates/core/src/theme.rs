@@ -23,11 +23,12 @@ pub enum ThemeMode {
 impl ThemeMode {
     pub const ALL: [ThemeMode; 3] = [ThemeMode::System, ThemeMode::Light, ThemeMode::Dark];
 
-    pub fn label(self) -> &'static str {
+    /// Translation key of the option's name.
+    pub fn label_key(self) -> &'static str {
         match self {
-            ThemeMode::System => "Seguir o sistema",
-            ThemeMode::Light => "Claro",
-            ThemeMode::Dark => "Escuro",
+            ThemeMode::System => "appearance.theme_system",
+            ThemeMode::Light => "appearance.theme_light",
+            ThemeMode::Dark => "appearance.theme_dark",
         }
     }
 
@@ -68,7 +69,10 @@ mod tests {
 
     #[test]
     fn labels_are_the_three_ui_options() {
-        let l: Vec<_> = ThemeMode::ALL.iter().map(|m| m.label()).collect();
+        let l: Vec<_> = ThemeMode::ALL
+            .iter()
+            .map(|m| crate::i18n::translate(crate::Language::PT_BR, m.label_key()))
+            .collect();
         assert_eq!(l, ["Seguir o sistema", "Claro", "Escuro"]);
     }
 

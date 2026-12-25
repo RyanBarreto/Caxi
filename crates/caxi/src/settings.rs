@@ -4,7 +4,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use caxi_core::Config;
+use caxi_core::{Config, Message};
 
 fn appdata() -> PathBuf {
     std::env::var_os("APPDATA")
@@ -32,7 +32,7 @@ pub struct ConfigStore {
 
 impl ConfigStore {
     /// Loads (or creates) the config. Returns the store and notes about repairs.
-    pub fn load(path: PathBuf, legacy: Option<&Path>) -> (Self, Vec<String>) {
+    pub fn load(path: PathBuf, legacy: Option<&Path>) -> (Self, Vec<Message>) {
         let loaded = Config::load_with_migration(&path, legacy);
         (
             Self {
@@ -99,7 +99,9 @@ mod tests {
         let c = store.get();
         assert_eq!(c.global.alphabet, "qwerty");
         assert_eq!(c.global.hint_hotkey.to_string(), "Ctrl+Alt+G");
-        assert!(notes.iter().any(|n| n.contains("Clickless")));
+        assert!(notes
+            .iter()
+            .any(|n| n.render(caxi_core::Language::PT_BR).contains("Clickless")));
         assert!(legacy.exists());
     }
 }

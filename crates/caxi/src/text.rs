@@ -1,53 +1,37 @@
-//! User-facing messages (Brazilian Portuguese), kept in one place so a
-//! translation only has to touch this file and the labels in `app.rs`.
+//! Messages about shortcuts and label letters. The wording lives in the
+//! catalogs of `caxi-core` (see `docs/TRANSLATING.md`).
 
-use caxi_core::{AlphabetError, Hotkey, HotkeyError};
+use caxi_core::{AlphabetError, Hotkey, HotkeyError, Message};
 
-pub fn hotkey_error(e: &HotkeyError) -> String {
-    match e {
-        HotkeyError::Empty => "Informe uma combinação de teclas.".into(),
-        HotkeyError::MissingKey => "Falta a tecla principal (por exemplo, a letra F).".into(),
-        HotkeyError::MultipleKeys => {
-            "Use apenas uma tecla principal, junto com Ctrl, Alt, Shift ou Win.".into()
-        }
-        HotkeyError::UnknownKey(k) => format!("Tecla desconhecida: \"{k}\"."),
-        HotkeyError::NeedsModifier => {
-            "Inclua Ctrl, Alt ou Win; uma tecla sozinha atrapalharia a digitação.".into()
-        }
-        HotkeyError::ShiftOnly => "Shift sozinho não basta; combine com Ctrl, Alt ou Win.".into(),
-        HotkeyError::Reserved(h) => {
-            format!("{h} é reservado pelo Windows. Escolha outra combinação.")
-        }
-    }
+pub fn hotkey_error(e: &HotkeyError) -> Message {
+    e.message()
 }
 
-pub fn alphabet_error(e: &AlphabetError) -> String {
-    match e {
-        AlphabetError::Empty => "Digite pelo menos algumas letras.".into(),
-        AlphabetError::TooShort { min } => format!("Use pelo menos {min} caracteres diferentes."),
-        AlphabetError::TooLong { max } => format!("Use no máximo {max} caracteres."),
-        AlphabetError::InvalidChar(c) => {
-            format!("Caractere inválido: \"{c}\". Use apenas letras (A-Z) e números, sem espaços ou acentos.")
-        }
-        AlphabetError::Duplicate(c) => format!("A letra \"{c}\" aparece mais de uma vez."),
-    }
+pub fn alphabet_error(e: &AlphabetError) -> Message {
+    e.message()
 }
 
-pub fn hotkey_in_use(h: &Hotkey) -> String {
-    format!("O atalho {h} já está sendo usado por outro programa. Escolha outra combinação.")
+pub fn hotkey_in_use(h: &Hotkey) -> Message {
+    Message::new("hotkey.in_use").arg("hotkey", h)
 }
 
-pub fn hotkey_failed(h: &Hotkey, reason: &str) -> String {
-    format!("Não foi possível registrar o atalho {h}: {reason}")
+pub fn hotkey_failed(h: &Hotkey, reason: Message) -> Message {
+    Message::new("hotkey.failed")
+        .arg("hotkey", h)
+        .msg("reason", reason)
 }
-
-pub const ALTGR_WARNING: &str =
-    "Ctrl+Alt+letra equivale a AltGr+letra em teclados como o ABNT2 e pode \
-    impedir a digitação de alguns caracteres. Se notar isso, escolha outra combinação.";
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use caxi_core::Language;
+
+    fn assert_translated(m: Message) {
+        for l in Language::all() {
+            let text = m.render(l);
+            assert!(!text.is_empty() && text != m.key(), "{}", m.key());
+        }
+    }
 
     #[test]
     fn every_error_has_a_message() {
@@ -56,11 +40,11 @@ mod tests {
             HotkeyError::MissingKey,
             HotkeyError::MultipleKeys,
             HotkeyError::UnknownKey("x".into()),
-            HotkeyError::NeedsModifier,
+            HotkeyError::NotAllowedAlone("Tab".into()),
             HotkeyError::ShiftOnly,
             HotkeyError::Reserved("Alt+F4".into()),
         ] {
-            assert!(!hotkey_error(&e).is_empty());
+            assert_translated(hotkey_error(&e));
         }
         for e in [
             AlphabetError::Empty,
@@ -69,7 +53,7 @@ mod tests {
             AlphabetError::InvalidChar('ç'),
             AlphabetError::Duplicate('a'),
         ] {
-            assert!(!alphabet_error(&e).is_empty());
+            assert_translated(alphabet_error(&e));
         }
     }
 }
