@@ -233,3 +233,31 @@ Management and upgrade
 - [ ] "Restore all settings" returns the language to automatic.
 - [ ] Hints, scrolling, shortcuts, autostart and taskbar labels work as in 2.0.5.
 - [ ] File properties show version 2.0.6.
+
+## W. Caxi 2.0.7 (single keys) — **to be run on real Windows 10 and Windows 11**
+
+Set Z = labels, X = taskbar, C = scroll.
+
+- [ ] Desktop and a web page with nothing focused: Z, X, C act; no letter reaches the app.
+- [ ] Google search, address bar, password field, textarea, contenteditable, ChatGPT, Gmail,
+      WhatsApp Web, Discord Web, Google Docs — in Chrome, Edge, Firefox, Brave, Opera: letters are typed.
+- [ ] Click a field and type "z" immediately; same after Tab, Alt+Tab, Ctrl+L, "/" and page autofocus.
+- [ ] Stay idle in a field for 5 minutes, then type "z".
+- [ ] Notepad, Word, Excel, VS Code, Discord, WhatsApp, Telegram, Steam chat: letters are typed.
+- [ ] Start menu, Search, Explorer address/search/rename, Run, Settings, sign-in prompts.
+- [ ] Windows Terminal, PowerShell, CMD, Git Bash, IDE terminals.
+- [ ] Hold Z in a field while clicking outside: it keeps repeating, nothing activates.
+- [ ] Ctrl as shortcut: tap acts; Ctrl+C/V/Z/A, Ctrl+Shift+Esc, Ctrl+click, Ctrl+wheel and a long hold do not.
+- [ ] Alt as shortcut: tap acts without opening the menu; Alt+Tab, Alt+F4, Alt+Enter, Alt+Shift still work.
+- [ ] Shift as shortcut: tap acts; Shift+Tab, Shift+click, capitals do not.
+- [ ] ABNT2 and US-International: AltGr characters and dead keys, with Ctrl and Alt as shortcuts.
+- [ ] No modifier ever stays stuck (on-screen keyboard shows the state).
+- [ ] Sticky Keys on: modifier taps do not act.
+- [ ] Capture Z, Ctrl, Alt, Shift, Ctrl+Shift+F in settings; Esc cancels; typing "Ctrl" + Enter works.
+- [ ] Duplicate and scroll-key shortcuts are refused; profile switching changes the keys.
+- [ ] Hint mode and scroll mode: priority as in docs/architecture.md; C toggles scroll off.
+- [ ] Lock the PC while holding a key; unlock; shortcuts still work.
+- [ ] Quit Caxi while holding a key: nothing stays stuck.
+- [ ] No single key configured: no difference from 2.0.6.
+- [ ] CPU and memory against 2.0.6 (idle 10 min, and typing), with and without a single key.
+- [ ] 2.0.6 `config.toml` loads with profiles intact; file properties show 2.0.7.
