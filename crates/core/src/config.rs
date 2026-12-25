@@ -67,6 +67,28 @@ pub struct Loaded {
 }
 
 impl Config {
+    /// Whether any profile has a shortcut that needs the single-key monitor.
+    pub fn uses_single_keys(&self) -> bool {
+        let global = [
+            self.global.hint_hotkey,
+            self.global.taskbar_hotkey,
+            self.global.scroll_toggle_hotkey,
+        ];
+        let overrides = self.profiles.iter().filter(|p| p.active).flat_map(|p| {
+            [
+                p.overrides.hint_hotkey,
+                p.overrides.taskbar_hotkey,
+                p.overrides.scroll_toggle_hotkey,
+            ]
+            .into_iter()
+            .flatten()
+        });
+        global
+            .into_iter()
+            .chain(overrides)
+            .any(|h| h.needs_typing_protection())
+    }
+
     pub fn from_toml_str(s: &str) -> Result<Self, toml::de::Error> {
         toml::from_str(s)
     }
@@ -395,6 +417,20 @@ mod tests {
     }
 
     #[test]
+    fn the_monitor_is_only_needed_for_single_keys() {
+        let mut c = Config::default();
+        assert!(!c.uses_single_keys());
+        c.global.hint_hotkey = "F13".parse().unwrap();
+        assert!(!c.uses_single_keys());
+        let mut p = crate::Profile::default();
+        p.overrides.taskbar_hotkey = Some("X".parse().unwrap());
+        c.profiles.push(p);
+        assert!(c.uses_single_keys());
+        c.profiles[0].active = false;
+        assert!(!c.uses_single_keys());
+    }
+
+    #[test]
     fn missing_file_is_created_with_defaults() {
         let path = temp_path("missing");
         let loaded = Config::load(&path);
@@ -490,7 +526,7 @@ mod tests {
         let path = temp_path("v1-bad");
         write(
             &path,
-            "alphabet = \"aa\"\nhotkey = \"A\"\nenabled = false\n",
+            "alphabet = \"aa\"\nhotkey = \"Tab\"\nenabled = false\n",
         );
         let loaded = Config::load(&path);
         assert_eq!(loaded.config.global.alphabet, "asdfghjkl");

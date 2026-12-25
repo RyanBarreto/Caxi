@@ -9,12 +9,13 @@
 //! Everything in this module is a pure function or state machine driven by a
 //! millisecond clock supplied by the caller, so it is unit-tested on every OS.
 //!
-//! What this does *not* do: it cannot close the short window between the
-//! moment the user clicks into a text field and the next probe finishing (see
-//! `docs/security-audit-v2.md`, finding F-03).
+//! The window between moving into a text field and learning about it (finding
+//! F-03 of `docs/security-audit-v2.md`) is narrowed by calling
+//! [`TypingGuard::invalidate`] on clicks and focus events. It is not closed:
+//! an application may move the focus without telling anyone.
 
 /// What the UI Automation probe found at the keyboard focus.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub enum FocusKind {
     /// A place where characters are typed (edit box, password box, editable
     /// combo box, writable rich-text document).
@@ -22,6 +23,7 @@ pub enum FocusKind {
     /// Something that is positively not a text field.
     NotText,
     /// The probe failed, found no focused element, or could not tell.
+    #[default]
     Unknown,
 }
 
@@ -88,6 +90,13 @@ impl TypingGuard {
         self.inflight_since = None;
         self.last = kind;
         self.last_at = Some(now_ms);
+    }
+
+    /// The focus may have moved: what was known no longer holds.
+    pub fn invalidate(&mut self) {
+        self.inflight_since = None;
+        self.last = FocusKind::Unknown;
+        self.last_at = None;
     }
 
     /// Why keys must pass through right now, or `None` if scroll keys may be
@@ -157,12 +166,20 @@ impl KeyPress {
         }
     }
 
+    /// Whether a key-down now would be an auto-repeat of the current press.
+    pub fn is_repeat(&self, now_ms: u64) -> bool {
+        self.fate != Fate::Up && now_ms.saturating_sub(self.last_down_ms) <= REPEAT_GAP_MS
+    }
+
+    /// Whether the current press was swallowed.
+    pub fn is_swallowed(&self) -> bool {
+        matches!(self.fate, Fate::Swallowed(_))
+    }
+
     /// Key-down or auto-repeat. `decide` is asked only for a new press and
     /// returns `Some(code)` to swallow it. Returns the code if swallowed.
     pub fn down(&mut self, now_ms: u64, decide: impl FnOnce() -> Option<u8>) -> Option<u8> {
-        let repeat =
-            self.fate != Fate::Up && now_ms.saturating_sub(self.last_down_ms) <= REPEAT_GAP_MS;
-        if !repeat {
+        if !self.is_repeat(now_ms) {
             self.fate = decide().map_or(Fate::Delivered, Fate::Swallowed);
         }
         self.last_down_ms = now_ms;
@@ -245,6 +262,120 @@ pub struct ScrollKeyContext {
 /// where it is, is the one where Caxi is sure it should be.
 pub fn should_swallow_scroll_key(c: ScrollKeyContext) -> bool {
     c.has_owner && !c.stalled && !c.modified && !c.pass_through
+}
+
+/// Programs in which every single key counts as typing: terminals, code
+/// editors, spreadsheets (typing on a cell starts editing it), chat programs
+/// with poor accessibility information, the Start menu and Windows search.
+/// Deliberately conservative: inside these, single-key
+/// shortcuts never act.
+const ALWAYS_TYPING: &[&str] = &[
+    // terminals
+    "windowsterminal.exe",
+    "wt.exe",
+    "openconsole.exe",
+    "conhost.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "powershell_ise.exe",
+    "mintty.exe",
+    "bash.exe",
+    "git-bash.exe",
+    "putty.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe",
+    "conemu64.exe",
+    "conemu.exe",
+    "tabby.exe",
+    "hyper.exe",
+    // editors and IDEs
+    "code.exe",
+    "code - insiders.exe",
+    "cursor.exe",
+    "windsurf.exe",
+    "devenv.exe",
+    "idea64.exe",
+    "pycharm64.exe",
+    "webstorm64.exe",
+    "clion64.exe",
+    "rider64.exe",
+    "goland64.exe",
+    "phpstorm64.exe",
+    "rustrover64.exe",
+    "studio64.exe",
+    "sublime_text.exe",
+    "notepad++.exe",
+    "zed.exe",
+    // spreadsheets
+    "excel.exe",
+    // chat: poor accessibility information, or typing anywhere goes into the
+    // message box
+    "telegram.exe",
+    "steamwebhelper.exe",
+    "discord.exe",
+    "whatsapp.exe",
+    "whatsapp.root.exe",
+    "slack.exe",
+    "ms-teams.exe",
+    // search as you type
+    "startmenuexperiencehost.exe",
+    "searchhost.exe",
+    "searchapp.exe",
+    "searchui.exe",
+];
+
+/// Window classes of consoles, whatever program owns them.
+const CONSOLE_CLASSES: &[&str] = &[
+    "consolewindowclass",
+    "cascadia_hosting_window_class",
+    "virtualconsoleclass",
+    "mintty",
+];
+
+/// Whether single keys must be left alone for this program or window.
+pub fn always_typing(exe: &str, window_class: &str) -> bool {
+    let exe = exe.to_ascii_lowercase();
+    let class = window_class.to_ascii_lowercase();
+    ALWAYS_TYPING.contains(&exe.as_str()) || CONSOLE_CLASSES.contains(&class.as_str())
+}
+
+/// What the probe learned about the focused element, beyond its control type.
+#[derive(Debug, Clone, Copy)]
+pub struct FocusDetails {
+    pub control: FocusControl,
+    pub value: Writability,
+    pub text: Writability,
+    /// The element has the `TextEdit` pattern (it composes text).
+    pub text_edit: bool,
+    /// A custom control, group, data cell or plain text: the types web pages
+    /// and custom editors use for hand-made input areas.
+    pub may_be_custom_editor: bool,
+    /// A bare window or pane, which is what a program with no accessibility
+    /// tree reports.
+    pub opaque: bool,
+    /// The window is the desktop or the taskbar.
+    pub shell: bool,
+}
+
+/// The classification used for single-key shortcuts. It is stricter than
+/// [`classify_focus`]: "not text" must be a positive finding.
+pub fn classify_single_focus(d: FocusDetails) -> FocusKind {
+    let writable = d.value == Writability::Writable || d.text == Writability::Writable;
+    if d.text_edit || (d.may_be_custom_editor && writable) {
+        return FocusKind::Text;
+    }
+    if d.shell {
+        return FocusKind::NotText;
+    }
+    if d.opaque {
+        return FocusKind::Unknown;
+    }
+    let unclear = d.value == Writability::Unclear || d.text == Writability::Unclear;
+    if d.may_be_custom_editor && unclear {
+        return FocusKind::Unknown;
+    }
+    classify_focus(d.control, d.value, || d.text)
 }
 
 #[cfg(test)]
@@ -458,5 +589,77 @@ mod tests {
         assert_eq!(kind(FocusControl::ComboBox, Unclear), FocusKind::Unknown);
         assert_eq!(kind(FocusControl::ComboBox, NotExposed), FocusKind::NotText);
         assert_eq!(kind(FocusControl::Other, Writable), FocusKind::NotText);
+    }
+
+    fn details(control: FocusControl) -> FocusDetails {
+        FocusDetails {
+            control,
+            value: Writability::NotExposed,
+            text: Writability::NotExposed,
+            text_edit: false,
+            may_be_custom_editor: false,
+            opaque: false,
+            shell: false,
+        }
+    }
+
+    #[test]
+    fn single_keys_treat_edits_passwords_and_custom_editors_as_text() {
+        // A password box is an Edit control; its content is never read.
+        assert_eq!(
+            classify_single_focus(details(FocusControl::Edit)),
+            FocusKind::Text
+        );
+        let mut div = details(FocusControl::Other);
+        div.may_be_custom_editor = true;
+        div.text = Writability::Writable;
+        assert_eq!(classify_single_focus(div), FocusKind::Text);
+        let mut composing = details(FocusControl::Other);
+        composing.text_edit = true;
+        assert_eq!(classify_single_focus(composing), FocusKind::Text);
+    }
+
+    #[test]
+    fn single_keys_need_a_positive_not_text_answer() {
+        assert_eq!(
+            classify_single_focus(details(FocusControl::Other)),
+            FocusKind::NotText
+        );
+        let mut page = details(FocusControl::Document);
+        page.value = Writability::ReadOnly;
+        assert_eq!(classify_single_focus(page), FocusKind::NotText);
+        let mut pane = details(FocusControl::Other);
+        pane.opaque = true;
+        assert_eq!(classify_single_focus(pane), FocusKind::Unknown);
+        pane.shell = true;
+        assert_eq!(classify_single_focus(pane), FocusKind::NotText);
+        let mut custom = details(FocusControl::Other);
+        custom.may_be_custom_editor = true;
+        custom.value = Writability::Unclear;
+        assert_eq!(classify_single_focus(custom), FocusKind::Unknown);
+    }
+
+    #[test]
+    fn terminals_editors_and_search_are_always_typing() {
+        for exe in [
+            "WindowsTerminal.exe",
+            "Code.exe",
+            "pwsh.exe",
+            "EXCEL.EXE",
+            "SearchHost.exe",
+        ] {
+            assert!(always_typing(exe, ""), "{exe}");
+        }
+        assert!(always_typing("x.exe", "ConsoleWindowClass"));
+        assert!(!always_typing("chrome.exe", "Chrome_WidgetWin_1"));
+    }
+
+    #[test]
+    fn invalidating_the_guard_pauses_scroll_keys() {
+        let mut g = TypingGuard::new(true);
+        g.probe_finished(FocusKind::NotText, 100);
+        assert_eq!(g.pause_reason(110), None);
+        g.invalidate();
+        assert_eq!(g.pause_reason(120), Some(PauseReason::Unidentified));
     }
 }

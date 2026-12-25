@@ -11,7 +11,10 @@ use std::fmt;
 use std::time::{Duration, Instant};
 
 use caxi_core::shell::Settle;
-use caxi_core::{classify_focus, Element, FocusControl, FocusKind, Rect, Role, Writability};
+use caxi_core::{
+    classify_focus, classify_single_focus, Element, FocusControl, FocusDetails, FocusKind, Rect,
+    Role, Writability,
+};
 use windows::core::VARIANT;
 use windows::core::{Interface, Result};
 use windows::Win32::Foundation::{BOOL, LPARAM, TRUE};
@@ -959,31 +962,69 @@ pub fn focus_kind(automation: &IUIAutomation) -> FocusKind {
         let Ok(ct) = el.CurrentControlType() else {
             return FocusKind::Unknown;
         };
-        // Edit controls include password boxes.
-        let control = if ct == UIA_EditControlTypeId {
-            FocusControl::Edit
-        } else if ct == UIA_DocumentControlTypeId {
-            FocusControl::Document
-        } else if ct == UIA_ComboBoxControlTypeId {
-            FocusControl::ComboBox
-        } else {
-            FocusControl::Other
-        };
-        let value = match pattern::<IUIAutomationValuePattern>(&el, UIA_ValuePatternId) {
-            Some(v) => writability(v.CurrentIsReadOnly().map(|b| b.as_bool())),
-            None => Writability::NotExposed,
-        };
+        let value = value_writability(&el);
         // Some editors expose a document with only a TextPattern.
-        classify_focus(control, value, || {
-            match pattern::<IUIAutomationTextPattern>(&el, UIA_TextPatternId) {
-                Some(t) => writability(
-                    t.DocumentRange()
-                        .and_then(|r| r.GetAttributeValue(UIA_IsReadOnlyAttributeId))
-                        .and_then(|v| bool::try_from(&v)),
-                ),
-                None => Writability::NotExposed,
-            }
+        classify_focus(focus_control(ct), value, || text_writability(&el))
+    }
+}
+
+/// What single-key shortcuts need to know about the focused element. Only the
+/// control type and whether patterns exist and are read-only are asked: never
+/// a value, a name or any text.
+pub fn single_key_focus(automation: &IUIAutomation, shell: bool) -> FocusKind {
+    unsafe {
+        let Ok(el) = automation.GetFocusedElement() else {
+            return FocusKind::Unknown;
+        };
+        let Ok(ct) = el.CurrentControlType() else {
+            return FocusKind::Unknown;
+        };
+        let control = focus_control(ct);
+        let value = value_writability(&el);
+        classify_single_focus(FocusDetails {
+            control,
+            value,
+            text: text_writability(&el),
+            text_edit: pattern::<IUIAutomationTextEditPattern>(&el, UIA_TextEditPatternId)
+                .is_some(),
+            may_be_custom_editor: ct == UIA_CustomControlTypeId
+                || ct == UIA_GroupControlTypeId
+                || ct == UIA_DataItemControlTypeId
+                || ct == UIA_TextControlTypeId,
+            opaque: ct == UIA_PaneControlTypeId || ct == UIA_WindowControlTypeId,
+            shell,
         })
+    }
+}
+
+fn focus_control(ct: UIA_CONTROLTYPE_ID) -> FocusControl {
+    // Edit controls include password boxes.
+    if ct == UIA_EditControlTypeId {
+        FocusControl::Edit
+    } else if ct == UIA_DocumentControlTypeId {
+        FocusControl::Document
+    } else if ct == UIA_ComboBoxControlTypeId {
+        FocusControl::ComboBox
+    } else {
+        FocusControl::Other
+    }
+}
+
+unsafe fn value_writability(el: &IUIAutomationElement) -> Writability {
+    match pattern::<IUIAutomationValuePattern>(el, UIA_ValuePatternId) {
+        Some(v) => writability(v.CurrentIsReadOnly().map(|b| b.as_bool())),
+        None => Writability::NotExposed,
+    }
+}
+
+unsafe fn text_writability(el: &IUIAutomationElement) -> Writability {
+    match pattern::<IUIAutomationTextPattern>(el, UIA_TextPatternId) {
+        Some(t) => writability(
+            t.DocumentRange()
+                .and_then(|r| r.GetAttributeValue(UIA_IsReadOnlyAttributeId))
+                .and_then(|v| bool::try_from(&v)),
+        ),
+        None => Writability::NotExposed,
     }
 }
 

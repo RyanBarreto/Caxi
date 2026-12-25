@@ -18,6 +18,7 @@ pub mod raster;
 pub mod scroll;
 pub mod settings;
 pub mod shell;
+pub mod single;
 pub mod theme;
 pub mod typing;
 
@@ -44,6 +45,7 @@ pub use scroll::{
 pub use settings::{Overrides, Settings};
 pub use theme::ThemeMode;
 pub use typing::{
-    classify_focus, should_swallow_scroll_key, watchdog_expired, FocusControl, FocusKind, KeyPress,
-    PauseReason, ScrollKeyContext, TypingGuard, Writability,
+    always_typing, classify_focus, classify_single_focus, should_swallow_scroll_key,
+    watchdog_expired, FocusControl, FocusDetails, FocusKind, KeyPress, PauseReason,
+    ScrollKeyContext, TypingGuard, Writability,
 };

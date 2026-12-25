@@ -33,10 +33,14 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{IUIAutomation, IUIAutomationElement};
+use windows::Win32::UI::Accessibility::{SKF_STICKYKEYSON, STICKYKEYS};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, UnregisterHotKey, HOT_KEY_MODIFIERS, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
+use windows::Win32::UI::WindowsAndMessaging::{
+    SystemParametersInfoW, SPI_GETSTICKYKEYS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+};
 
 use crate::foreground::{ForegroundWatcher, TitleWatcher, WM_APP_FOREGROUND, WM_APP_TITLE};
 use crate::gdi::work_area_at;
@@ -44,14 +48,17 @@ use crate::keyhook::{
     heartbeat, set_scroll_passthrough, update_scroll_bindings, KeyHook, WM_APP_HINT_CANCEL,
     WM_APP_HINT_KEY, WM_APP_SCROLL_KEY,
 };
+use crate::keymap::trigger;
 use crate::keymap::{hint_char, modifier_flags, vk_code, VK_BACK, VK_ESCAPE};
 use crate::overlay::Overlay;
 use crate::process;
 use crate::scrollmode::{post_wheel, Indicator, WheelInput};
+use crate::singlekey::{self, Monitor, WM_APP_FOCUS_MOVED, WM_APP_SINGLE};
 use crate::sitewatch::{SiteAnswer, SiteRequest, SiteWorker, WM_APP_SITE_DONE};
 use crate::taskbar;
 use crate::tray::{Tray, TrayAction};
 use crate::uia::{self, ActivationMethod, Scanned, ScrollTarget, Source};
+use caxi_core::single::{Trigger, SETTLE_MS};
 
 const WM_APP_WAKE: u32 = WM_APP + 1;
 const WM_APP_SCAN_DONE: u32 = WM_APP + 2;
@@ -404,6 +411,8 @@ struct ScrollSession {
     probe_seq: u64,
     /// What is known about the focus; decides whether scroll keys pass through.
     guard: TypingGuard,
+    /// When the focus last may have moved: older focus answers are void.
+    moved_at: Option<Instant>,
     /// Why scroll keys currently pass through (`None` = they are consumed).
     paused: Option<PauseReason>,
     want_areas: bool,
@@ -467,6 +476,10 @@ struct Engine {
     published: ContextInfo,
     suspended: bool,
     slots: [Slot; 3],
+    /// Watches for single-key shortcuts; only exists while it is needed.
+    monitor: Option<Monitor>,
+    /// What the monitor was last told to listen for.
+    bound: Vec<(Trigger, usize)>,
 
     tray: Option<Tray>,
     timer: Option<usize>,
@@ -540,6 +553,8 @@ fn run(
         site_worker: None,
         title_watch: None,
         site_timer: None,
+        monitor: None,
+        bound: Vec::new(),
         external: None,
         last_browser: 0,
         recent: Vec::new(),
@@ -588,6 +603,8 @@ fn run(
             WM_APP_SITE_DONE => eng.on_site_answers(),
             WM_APP_HINT_KEY => eng.on_hint_key(msg.wParam.0 as u32),
             WM_APP_HINT_CANCEL => eng.end_session(),
+            WM_APP_SINGLE => eng.on_single_key(msg.wParam.0, msg.lParam.0 != 0),
+            WM_APP_FOCUS_MOVED => eng.on_focus_moved(),
             WM_APP_SCROLL_KEY => eng.on_scroll_key(msg.wParam.0, msg.lParam.0 != 0),
             WM_TIMER => {
                 let id = Some(msg.wParam.0);
@@ -619,6 +636,25 @@ fn run(
         // The GUI did not close in time after "Quit" from the tray.
         std::process::exit(0);
     }
+}
+
+/// Slot id of a shortcut handled by the single-key monitor.
+const MONITORED: i32 = 0;
+
+fn sticky_keys_on() -> bool {
+    let mut keys = STICKYKEYS {
+        cbSize: std::mem::size_of::<STICKYKEYS>() as u32,
+        ..Default::default()
+    };
+    let read = unsafe {
+        SystemParametersInfoW(
+            SPI_GETSTICKYKEYS,
+            keys.cbSize,
+            Some(std::ptr::from_mut(&mut keys).cast()),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        )
+    };
+    read.is_ok() && keys.dwFlags.0 & SKF_STICKYKEYSON.0 != 0
 }
 
 fn point_of(r: &Rect) -> (i32, i32) {
@@ -693,6 +729,7 @@ impl Engine {
         for k in HotkeyKind::ALL {
             self.unregister(k);
         }
+        self.monitor = None;
         self.tray = None;
         for t in [
             self.timer.take(),
@@ -994,14 +1031,66 @@ impl Engine {
             .iter()
             .map(|k| allowed.then(|| k.of(&self.fg.resolved.settings)))
             .collect();
+        let monitor_failed = self.sync_monitor();
         for (i, kind) in HotkeyKind::ALL.into_iter().enumerate() {
             // A combination can serve one function only.
             let dup = wanted[i].is_some() && wanted[..i].contains(&wanted[i]);
-            self.sync_slot(kind, wanted[i], dup);
+            self.sync_slot(kind, wanted[i], dup, monitor_failed.as_deref());
+        }
+        self.bind_monitor();
+    }
+
+    /// Starts or stops the single-key monitor: it runs while a single-key
+    /// shortcut is configured, and during scroll mode with typing protection
+    /// (to learn about focus changes). Returns why it could not start.
+    fn sync_monitor(&mut self) -> Option<String> {
+        let shortcuts = self.config.enabled && !self.suspended && self.config.uses_single_keys();
+        let scrolling = self
+            .scroll
+            .as_ref()
+            .is_some_and(|s| s.settings.pass_through_in_text_fields);
+        let mut failed = None;
+        if !shortcuts && !scrolling {
+            self.monitor = None;
+            self.bound.clear();
+        } else if self.monitor.is_none() {
+            self.bound.clear();
+            match Monitor::start() {
+                Ok(m) => self.monitor = Some(m),
+                Err(e) => {
+                    log::error!("keyboard monitor failed: {e}");
+                    failed = Some(e.message());
+                }
+            }
+        }
+        if let Some(m) = &self.monitor {
+            m.observe(scrolling);
+        }
+        failed
+    }
+
+    /// Tells the monitor which keys the current shortcuts are.
+    fn bind_monitor(&mut self) {
+        let Some(m) = &self.monitor else { return };
+        let bindings: Vec<(Trigger, usize)> = self
+            .slots
+            .iter()
+            .enumerate()
+            .filter_map(|(i, s)| Some((trigger(&s.active?.0)?, i)))
+            .collect();
+        if bindings != self.bound {
+            m.bind(&bindings);
+            self.bound = bindings;
         }
     }
 
-    fn sync_slot(&mut self, kind: HotkeyKind, desired: Option<Hotkey>, duplicate: bool) {
+    fn sync_slot(
+        &mut self,
+        kind: HotkeyKind,
+        desired: Option<Hotkey>,
+        duplicate: bool,
+        monitor_failed: Option<&str>,
+    ) {
         let i = kind.index();
         let Some(desired) = desired else {
             self.unregister(kind);
@@ -1027,6 +1116,37 @@ impl Engine {
                     reason: Message::new("hotkey.used_by_caxi").arg("hotkey", desired),
                     active: previous,
                 });
+            }
+            return;
+        }
+        // Single keys are never given to `RegisterHotKey`, which would take
+        // them away from every text field.
+        if desired.needs_typing_protection() {
+            if self.monitor.is_some() {
+                self.unregister(kind);
+                self.slots[i].active = Some((desired, MONITORED));
+                log::info!("single-key shortcut active ({kind:?}): {desired}");
+                if report {
+                    self.emit(Event::HotkeyRegistered {
+                        kind,
+                        hotkey: desired,
+                    });
+                }
+            } else {
+                self.slots[i].failed = Some(desired);
+                if report {
+                    let why = monitor_failed.map_or_else(
+                        || Message::new("hotkey.hook_failed"),
+                        |e| Message::raw(e.to_string()),
+                    );
+                    self.emit(Event::HotkeyFailed {
+                        kind,
+                        attempted: desired,
+                        in_use: false,
+                        reason: why,
+                        active: previous,
+                    });
+                }
             }
             return;
         }
@@ -1075,8 +1195,10 @@ impl Engine {
 
     fn unregister(&mut self, kind: HotkeyKind) {
         if let Some((_, id)) = self.slots[kind.index()].active.take() {
-            unsafe {
-                let _ = UnregisterHotKey(None, id);
+            if id != MONITORED {
+                unsafe {
+                    let _ = UnregisterHotKey(None, id);
+                }
             }
         }
     }
@@ -1088,11 +1210,47 @@ impl Engine {
         if self.slots[kind.index()].active.map(|(_, i)| i) != Some(id) {
             return;
         }
+        self.run_shortcut(kind);
+    }
+
+    fn run_shortcut(&mut self, kind: HotkeyKind) {
         match kind {
             HotkeyKind::Hint => self.on_hint_hotkey(ScanKind::Window),
             HotkeyKind::Taskbar => self.on_hint_hotkey(ScanKind::Taskbar),
             HotkeyKind::ScrollToggle => self.on_scroll_toggle(),
         }
+    }
+
+    /// The monitor saw a single-key shortcut.
+    fn on_single_key(&mut self, slot: usize, modifier: bool) {
+        singlekey::ack();
+        let Some(&kind) = HotkeyKind::ALL.get(slot) else {
+            return;
+        };
+        // The bindings may have changed while the message was on its way.
+        if self.slots[slot].active.map(|(_, id)| id) != Some(MONITORED) {
+            return;
+        }
+        // With Sticky Keys a modifier press means "latch it for the next key".
+        if modifier && sticky_keys_on() {
+            return;
+        }
+        self.run_shortcut(kind);
+    }
+
+    /// The focus may have moved during scroll mode: stop taking keys until it
+    /// is known where it went.
+    fn on_focus_moved(&mut self) {
+        let Some(mut s) = self.scroll.take() else {
+            return;
+        };
+        if s.settings.pass_through_in_text_fields {
+            s.moved_at = Some(Instant::now());
+            s.guard.invalidate();
+            self.sync_guard(&mut s);
+        }
+        self.scroll = Some(s);
+        self.update_indicator();
     }
 
     // ───────── tray ─────────
@@ -1825,11 +1983,15 @@ impl Engine {
             probe_seq: 0,
             paused: guard.pause_reason(0),
             guard,
+            moved_at: None,
             want_areas: false,
         });
         let need_site = self.config.has_site_profiles() && is_browser(&self.fg.process.exe);
         self.scroll_probe(&mut session, ProbeKind::Initial { need_site });
         self.scroll = Some(session);
+        // Already running if a single-key shortcut is configured.
+        self.sync_monitor();
+        self.bind_monitor();
         self.update_indicator();
         self.ensure_timer();
         self.emit(Event::ScrollMode(true));
@@ -1842,6 +2004,7 @@ impl Engine {
             drop(s); // removes the hook, the indicator (at once, no fade) and the pattern worker
             self.set_scroll_timer(false);
             self.arm_indicator_timer(); // no session: kills the indicator timer
+            self.sync_monitor(); // may no longer be needed
             self.emit(Event::ScrollMode(false));
             self.stop_timer_if_idle();
         }
@@ -1920,9 +2083,15 @@ impl Engine {
             }
             let mut found_site: Option<Option<SiteInfo>> = None;
             let now_ms = s.started.elapsed().as_millis() as u64;
+            // A question asked before (or right as) the focus moved.
+            let outdated = s
+                .moved_at
+                .is_some_and(|m| s.last_probe < m + Duration::from_millis(SETTLE_MS));
             match probe.out {
                 ProbeOutput::Focus(focus) => {
-                    s.guard.probe_finished(focus, now_ms);
+                    if !outdated {
+                        s.guard.probe_finished(focus, now_ms);
+                    }
                     self.sync_guard(&mut s);
                 }
                 ProbeOutput::Context { site, target } => {
@@ -1933,7 +2102,9 @@ impl Engine {
                     if let Some(t) = target {
                         self.aim(&mut s, t);
                     }
-                    s.guard.probe_finished(focus, now_ms);
+                    if !outdated {
+                        s.guard.probe_finished(focus, now_ms);
+                    }
                     self.sync_guard(&mut s);
                 }
                 ProbeOutput::Areas(list) => {
@@ -2127,7 +2298,13 @@ impl Engine {
             self.end_scroll();
             return;
         }
-        if s.settings.pass_through_in_text_fields && s.last_probe.elapsed() >= PROBE_EVERY {
+        let settle = Duration::from_millis(SETTLE_MS);
+        let moved = s
+            .moved_at
+            .is_some_and(|m| m.elapsed() >= settle && s.last_probe < m + settle);
+        if s.settings.pass_through_in_text_fields
+            && (moved || s.last_probe.elapsed() >= PROBE_EVERY)
+        {
             self.scroll_probe(&mut s, ProbeKind::Poll { retarget: false });
         }
         // A missing, hung or too old answer must turn into pass-through.

@@ -17,12 +17,14 @@ const LABEL_WIDTH: f32 = 270.0;
 #[derive(Default)]
 pub struct Sx {
     pub capture: Option<String>,
+    modifier_tap: capture::ModifierTap,
     pub cmds: Vec<Command>,
 }
 
 impl Sx {
     fn start(&mut self, id: &str, suspend_hotkeys: bool) {
         self.stop();
+        self.modifier_tap = Default::default();
         self.capture = Some(id.to_string());
         if suspend_hotkeys {
             self.cmds.push(Command::SuspendHotkeys);
@@ -156,7 +158,9 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
             if listening {
                 ui.label(RichText::new(tr("widgets.press_combination")).color(warn(ui)));
                 let events = ui.ctx().input(|i| i.events.clone());
-                if let Some(result) = capture::from_events(&events) {
+                // A combination wins over a modifier released in the same frame.
+                let tapped = sx.modifier_tap.feed(&events);
+                if let Some(result) = capture::from_events(&events).or(tapped) {
                     sx.stop();
                     if let capture::Captured::Hotkey(h) = result {
                         match h.validate() {
@@ -203,6 +207,9 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
         });
         if let Some(e) = ui.data_mut(|d| d.get_temp::<Message>(err_id)) {
             ui.label(RichText::new(e.text()).small().color(err(ui)));
+        }
+        if hk.needs_typing_protection() {
+            hint(ui, tr("hotkey.single_info"));
         }
     });
 }

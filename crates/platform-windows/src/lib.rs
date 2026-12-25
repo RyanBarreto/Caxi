@@ -40,6 +40,8 @@ mod process;
 #[cfg(windows)]
 mod scrollmode;
 #[cfg(windows)]
+mod singlekey;
+#[cfg(windows)]
 mod sitewatch;
 #[cfg(windows)]
 mod taskbar;

@@ -45,6 +45,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::keymap::{hint_char, is_modifier_vk, VK_BACK, VK_ESCAPE};
+use crate::singlekey;
 
 /// Hint mode: a hint character, Backspace or Esc. `wParam` = virtual-key code.
 pub const WM_APP_HINT_KEY: u32 = WM_APP + 10;
@@ -104,6 +105,19 @@ fn reset_keys(skip: u32) {
     }
 }
 
+/// Whether the active mode uses this key, which then has priority over any
+/// single-key shortcut.
+pub fn mode_reserves(vk: u32) -> bool {
+    if !HOOK_ACTIVE.load(Ordering::SeqCst) {
+        return false;
+    }
+    if MODE.load(Ordering::SeqCst) == MODE_SCROLL {
+        vk != 0 && SCROLL_VK.iter().any(|s| s.load(Ordering::SeqCst) == vk)
+    } else {
+        hint_char(vk).is_some() || vk == VK_BACK || vk == VK_ESCAPE
+    }
+}
+
 pub fn action_code(a: ScrollAction) -> usize {
     a.code()
 }
@@ -137,7 +151,10 @@ impl KeyHook {
             heartbeat();
             MODE.store(MODE_HINT, Ordering::SeqCst);
             OWNER_THREAD.store(GetCurrentThreadId(), Ordering::SeqCst);
-            let held = (GetAsyncKeyState(hotkey_vk as i32) as u16 & 0x8000) != 0;
+            // A single-key shortcut was consumed by its monitor, so Windows
+            // does not report it as held.
+            let held = (GetAsyncKeyState(hotkey_vk as i32) as u16 & 0x8000) != 0
+                || singlekey::is_held(hotkey_vk);
             HELD_HOTKEY_VK.store(if held { hotkey_vk } else { 0 }, Ordering::SeqCst);
             reset_keys(if held { hotkey_vk } else { 0 });
             Self::hook()
@@ -248,6 +265,7 @@ fn hint_key(vk: u32, down: bool, owner: u32, stalled: bool) -> bool {
     if HELD_HOTKEY_VK.load(Ordering::SeqCst) == vk {
         if !down {
             HELD_HOTKEY_VK.store(0, Ordering::SeqCst);
+            singlekey::released(vk);
         }
         return true;
     }
@@ -255,6 +273,15 @@ fn hint_key(vk: u32, down: bool, owner: u32, stalled: bool) -> bool {
     let slot = (vk & 0xFF) as usize;
     if !down {
         return keys()[slot].up().is_some();
+    }
+    // A single-key shortcut that is not a label letter closes hint mode, and
+    // is not delivered: the same press must not start it again.
+    if !is_hint_key && !stalled && singlekey::is_bound(vk) {
+        let consumed = keys()[slot].down(now_ms(), || Some(0)).is_some();
+        if consumed {
+            post(owner, WM_APP_HINT_CANCEL, 0, 0);
+        }
+        return consumed;
     }
     let swallow = keys()[slot]
         .down(now_ms(), || (is_hint_key && !stalled).then_some(0))

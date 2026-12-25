@@ -40,7 +40,7 @@ mod tests {
             HotkeyError::MissingKey,
             HotkeyError::MultipleKeys,
             HotkeyError::UnknownKey("x".into()),
-            HotkeyError::NeedsModifier,
+            HotkeyError::NotAllowedAlone("Tab".into()),
             HotkeyError::ShiftOnly,
             HotkeyError::Reserved("Alt+F4".into()),
         ] {

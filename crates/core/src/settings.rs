@@ -278,7 +278,34 @@ impl Settings {
                 .into_iter()
                 .map(|m| with_label(label, m)),
         );
+        for (function, hotkey) in self.single_key_scroll_clashes() {
+            let (slot, def) = match function {
+                "validation.function_hint" => (&mut self.hint_hotkey, d.hint_hotkey),
+                "validation.function_taskbar" => (&mut self.taskbar_hotkey, d.taskbar_hotkey),
+                _ => (&mut self.scroll_toggle_hotkey, d.scroll_toggle_hotkey),
+            };
+            *slot = def;
+            w.push(
+                Message::new("repair.single_scroll")
+                    .msg("who", label.clone())
+                    .arg("hotkey", hotkey),
+            );
+        }
         w
+    }
+
+    /// Single-key shortcuts that are also a scroll-mode key. While the mode
+    /// is on, the key scrolls, so the shortcut could never be relied on.
+    pub fn single_key_scroll_clashes(&self) -> Vec<(&'static str, Hotkey)> {
+        let scroll: Vec<_> = self.scroll.keys.bindings().iter().map(|b| b.0).collect();
+        [
+            ("validation.function_hint", self.hint_hotkey),
+            ("validation.function_taskbar", self.taskbar_hotkey),
+            ("validation.function_scroll", self.scroll_toggle_hotkey),
+        ]
+        .into_iter()
+        .filter(|(_, h)| !h.has_modifier() && scroll.contains(&h.key))
+        .collect()
     }
 
     /// Pairs of functions that were given the same global shortcut.
@@ -350,7 +377,7 @@ mod tests {
     fn invalid_overrides_are_dropped_or_clamped() {
         let mut o = Overrides {
             alphabet: Some("aa".into()),
-            hint_hotkey: Some("F".parse().unwrap()),
+            hint_hotkey: Some("Tab".parse().unwrap()),
             ..Default::default()
         };
         o.appearance.font_size = Some(200);
@@ -379,10 +406,42 @@ mod tests {
     }
 
     #[test]
+    fn single_keys_coexist_with_combinations_but_not_with_scroll_keys() {
+        let mut s = Settings {
+            hint_hotkey: "Z".parse().unwrap(),
+            taskbar_hotkey: "Ctrl+Z".parse().unwrap(),
+            scroll_toggle_hotkey: "Ctrl+Shift+Z".parse().unwrap(),
+            ..Default::default()
+        };
+        assert!(s.hotkey_conflicts().is_empty());
+        assert!(s.single_key_scroll_clashes().is_empty());
+        s.taskbar_hotkey = "Z".parse().unwrap();
+        assert_eq!(s.hotkey_conflicts().len(), 1);
+        // J scrolls down by default.
+        s.taskbar_hotkey = "J".parse().unwrap();
+        assert_eq!(s.single_key_scroll_clashes().len(), 1);
+        assert!(!s.repair(&Message::raw("Global")).is_empty());
+        assert_eq!(s.taskbar_hotkey, Settings::default().taskbar_hotkey);
+        assert_eq!(s.hint_hotkey.to_string(), "Z");
+    }
+
+    #[test]
+    fn single_key_settings_survive_a_save_and_load() {
+        let s = Settings {
+            hint_hotkey: "Ctrl".parse().unwrap(),
+            taskbar_hotkey: "X".parse().unwrap(),
+            scroll_toggle_hotkey: "PageDown".parse().unwrap(),
+            ..Default::default()
+        };
+        let text = toml::to_string(&s).unwrap();
+        assert_eq!(toml::from_str::<Settings>(&text).unwrap(), s);
+    }
+
+    #[test]
     fn settings_repair_restores_defaults() {
         let mut s = Settings {
             alphabet: "!!".into(),
-            hint_hotkey: "A".parse().unwrap(),
+            hint_hotkey: "Space".parse().unwrap(),
             ..Default::default()
         };
         s.appearance.bg_opacity = 200;

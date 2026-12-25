@@ -45,6 +45,13 @@ fn check_settings(out: &mut Vec<Message>, who: &Message, s: &Settings) {
                 .msg("b", Message::new(c.b)),
         );
     }
+    for (function, hotkey) in s.single_key_scroll_clashes() {
+        out.push(
+            problem("validation.single_scroll_key", who)
+                .arg("hotkey", hotkey)
+                .msg("a", Message::new(function)),
+        );
+    }
     check_scroll_keys(out, who, &s.scroll.keys);
 }
 
