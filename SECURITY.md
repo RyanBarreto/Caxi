@@ -52,16 +52,25 @@ disable your antivirus or add exclusions on Caxi's account.
 - `%APPDATA%\Caxi\caxi.log` holds events and errors. It can contain file paths
   (and so your Windows user name). Review it before attaching it to an issue.
 
-## Single-key shortcuts (2.0.7)
+## Single-key shortcuts (2.0.8)
 
 Only when such a shortcut is configured (or during scroll mode with typing protection)
 Caxi installs `WH_KEYBOARD_LL`, `WH_MOUSE_LL` and two out-of-context WinEvent hooks, on a
-dedicated thread. In memory: which keys are down, and whether the focused element accepts
-text. The hooks write no log and no history. Mouse coordinates are not read. From UI
-Automation only the control type and pattern read-only flags are read, never values or
-text. No DLL is injected, no driver, no administrator rights, no network. The only new
-synthetic input is key code `0xE8` for a lone Alt. A program with keyboard and mouse hooks
-may draw more antivirus heuristics; this was not tested.
+dedicated thread. In memory: which keys are down, whether a dead key is pending, and whether
+the focused element accepts text or is sensitive. No key or text is logged; the debug log may
+record only the focus classification. From UI Automation only the control type, pattern
+read-only flags and the is-password flag are read.
+
+**Shortcut capture** installs a second keyboard hook only while the settings window waits for
+a shortcut (30 s at most). It acts only while a Caxi window is in front, lets modifiers, Win,
+Alt+Tab and Alt+F4 through, and keeps just the one shortcut being formed.
+
+**"Always active"** typing protection is an explicit user choice: the bound key is taken from
+ordinary text fields. Password fields, terminals, Caxi's own window and unidentified focus are
+excluded, as far as the application reports them.
+
+No DLL injection, driver, administrator rights or network. The only synthetic input added by
+these shortcuts is key code `0xE8` for a lone Alt. Antivirus reaction was not tested.
 
 ## Known limitations
 
