@@ -223,7 +223,7 @@ global key grabs, restricted overlays and input injection).
 
 `caxi-core::i18n` holds the embedded TOML catalogs (TOML because `toml` is already a dependency), the language list and `Message` (key plus parameters, rendered when shown). The current language is one atomic value read by the GUI and engine threads. Only detection is Windows-specific (`caxi-windows::locale`). A missing key falls back to English, then to the key. Logs stay in English.
 
-## Single-key shortcuts (2.0.7)
+## Single-key shortcuts (2.0.7, extended in 2.0.8)
 
 - `caxi-core/src/single.rs`: pure state machine (presses, modifier taps, focus gate).
 - `platform-windows/src/singlekey.rs`: a hook thread (keyboard, mouse, WinEvent, timers)
@@ -237,3 +237,11 @@ that is not a letter or digit closes the mode. Letters and digits are label inpu
 A key is consumed only if: the latest answer says "not text", is at most 1.5 s old, was not
 voided by later input, refers to the same foreground and focused windows, there is no
 system caret, and no other key or button is down.
+
+## Keys, layouts and capture (2.0.8)
+
+`core::hotkey` identifies a key by virtual-key code; configuration names (`Oem1`, `NumAdd`)
+never contain `+`. Labels come from `platform::layout` (`MapVirtualKeyExW`), and typed
+symbols from `VkKeyScanExW`; `ToUnicode` is never called, so dead-key state is untouched.
+`platform::capture` is the pure capture state machine; `capturehook` feeds it.
+
