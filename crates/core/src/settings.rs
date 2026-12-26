@@ -73,6 +73,32 @@ overrides!(ScrollOverrides for ScrollSettings {
     keys: ScrollKeys,
 });
 
+/// What shortcuts made of a single key do while the user may be typing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TypingProtection {
+    /// They step aside while a text field has the focus.
+    #[default]
+    Smart,
+    /// They also act in ordinary text fields. Passwords, terminals and places
+    /// Caxi cannot identify are still left alone.
+    Always,
+    /// Single-key shortcuts do nothing; combinations keep working.
+    Off,
+}
+
+impl TypingProtection {
+    pub const ALL: [TypingProtection; 3] = [Self::Smart, Self::Always, Self::Off];
+
+    pub fn label_key(self) -> &'static str {
+        match self {
+            Self::Smart => "protection.smart",
+            Self::Always => "protection.always",
+            Self::Off => "protection.off",
+        }
+    }
+}
+
 /// Every per-context option. The global profile holds a full copy.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -81,6 +107,7 @@ pub struct Settings {
     pub hint_hotkey: Hotkey,
     pub taskbar_hotkey: Hotkey,
     pub scroll_toggle_hotkey: Hotkey,
+    pub typing_protection: TypingProtection,
     pub appearance: Appearance,
     pub scroll: ScrollSettings,
 }
@@ -92,6 +119,7 @@ impl Default for Settings {
             hint_hotkey: Hotkey::DEFAULT,
             taskbar_hotkey: Hotkey::DEFAULT_TASKBAR,
             scroll_toggle_hotkey: Hotkey::DEFAULT_SCROLL,
+            typing_protection: TypingProtection::Smart,
             appearance: Appearance::default(),
             scroll: ScrollSettings::default(),
         }
@@ -113,6 +141,8 @@ pub struct Overrides {
     pub taskbar_hotkey: Option<Hotkey>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub scroll_toggle_hotkey: Option<Hotkey>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub typing_protection: Option<TypingProtection>,
     #[serde(skip_serializing_if = "AppearanceOverrides::is_empty")]
     pub appearance: AppearanceOverrides,
     #[serde(skip_serializing_if = "ScrollOverrides::is_empty")]
@@ -133,6 +163,9 @@ impl Overrides {
         if let Some(v) = self.scroll_toggle_hotkey {
             base.scroll_toggle_hotkey = v;
         }
+        if let Some(v) = self.typing_protection {
+            base.typing_protection = v;
+        }
         self.appearance.apply_to(&mut base.appearance);
         self.scroll.apply_to(&mut base.scroll);
     }
@@ -143,6 +176,7 @@ impl Overrides {
             + usize::from(self.hint_hotkey.is_some())
             + usize::from(self.taskbar_hotkey.is_some())
             + usize::from(self.scroll_toggle_hotkey.is_some())
+            + usize::from(self.typing_protection.is_some())
             + self.appearance.count()
             + self.scroll.count()
     }
@@ -318,7 +352,7 @@ impl Settings {
         let mut out = Vec::new();
         for i in 0..list.len() {
             for j in i + 1..list.len() {
-                if list[i].1 == list[j].1 {
+                if list[i].1.overlaps(&list[j].1) {
                     out.push(HotkeyConflict {
                         a: list[i].0,
                         b: list[j].0,
@@ -377,7 +411,7 @@ mod tests {
     fn invalid_overrides_are_dropped_or_clamped() {
         let mut o = Overrides {
             alphabet: Some("aa".into()),
-            hint_hotkey: Some("Tab".parse().unwrap()),
+            hint_hotkey: Some("Shift+A".parse().unwrap()),
             ..Default::default()
         };
         o.appearance.font_size = Some(200);
@@ -441,7 +475,7 @@ mod tests {
     fn settings_repair_restores_defaults() {
         let mut s = Settings {
             alphabet: "!!".into(),
-            hint_hotkey: "Space".parse().unwrap(),
+            hint_hotkey: "Shift+A".parse().unwrap(),
             ..Default::default()
         };
         s.appearance.bg_opacity = 200;

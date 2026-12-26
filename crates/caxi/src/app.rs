@@ -355,6 +355,13 @@ impl CaxiApp {
                     // The user must see this, even if the app started in the tray.
                     self.show_window(ctx);
                 }
+                Event::Captured(captured) => self.sx.receive(captured),
+                Event::CaptureUnavailable => self.sx.capture_unavailable(),
+                Event::HotkeyDisabled { kind } => {
+                    self.active_hotkeys[kind as usize] = None;
+                    self.hotkey_problems[kind as usize] =
+                        Some(Message::new("protection.shortcut_disabled"));
+                }
                 Event::EnabledChanged(b) => {
                     self.enabled = b;
                     self.saved.enabled = b;

@@ -32,7 +32,7 @@ pub use hints::{
     generate_labels, validate_alphabet, AlphabetError, HintSet, MatchState, MAX_ALPHABET_LEN,
     MIN_ALPHABET_LEN,
 };
-pub use hotkey::{Hotkey, HotkeyError, Key};
+pub use hotkey::{Hotkey, HotkeyError, Key, OEM_KEYS};
 pub use i18n::{Language, LanguagePreference, Message};
 pub use profile::{
     is_browser, normalize_exe, parse_site_input, AppMatch, Matcher, ProcessInfo, Profile, Resolved,
@@ -42,10 +42,10 @@ pub use scroll::{
     indicator_key, Delta, IndicatorState, IndicatorTimer, ScrollAction, ScrollDelivery, ScrollKeys,
     ScrollSettings, Scroller,
 };
-pub use settings::{Overrides, Settings};
+pub use settings::{Overrides, Settings, TypingProtection};
 pub use theme::ThemeMode;
 pub use typing::{
-    always_typing, classify_focus, classify_single_focus, should_swallow_scroll_key,
-    watchdog_expired, FocusControl, FocusDetails, FocusKind, KeyPress, PauseReason,
-    ScrollKeyContext, TypingGuard, Writability,
+    always_typing, classify_focus, classify_single_focus, secure_context,
+    should_swallow_scroll_key, watchdog_expired, FocusControl, FocusDetails, FocusKind, KeyPress,
+    PauseReason, ScrollKeyContext, TypingGuard, Writability,
 };

@@ -26,7 +26,7 @@ use caxi_core::{
     dedupe_near, fingerprint, indicator_key, is_browser, Appearance, Config, Element, FocusKind,
     HintSet, Hotkey, IndicatorState, IndicatorTimer, MatchState, PauseReason, ProcessInfo, Rect,
     Resolved, ScrollAction, ScrollDelivery, ScrollSettings, Scroller, Settings, SiteInfo,
-    SiteTracker, TypingGuard,
+    SiteTracker, TypingGuard, TypingProtection,
 };
 use windows::core::HRESULT;
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
@@ -42,6 +42,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SystemParametersInfoW, SPI_GETSTICKYKEYS, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
 };
 
+use crate::capture::Captured;
+use crate::capturehook::{self, CaptureHook, WM_APP_CAPTURED};
 use crate::foreground::{ForegroundWatcher, TitleWatcher, WM_APP_FOREGROUND, WM_APP_TITLE};
 use crate::gdi::work_area_at;
 use crate::keyhook::{
@@ -50,6 +52,7 @@ use crate::keyhook::{
 };
 use crate::keymap::trigger;
 use crate::keymap::{hint_char, modifier_flags, vk_code, VK_BACK, VK_ESCAPE};
+use crate::layout;
 use crate::overlay::Overlay;
 use crate::process;
 use crate::scrollmode::{post_wheel, Indicator, WheelInput};
@@ -162,6 +165,14 @@ impl ContextInfo {
 
 #[derive(Debug, Clone)]
 pub enum Event {
+    /// A single-key shortcut is off because of the typing protection setting.
+    HotkeyDisabled {
+        kind: HotkeyKind,
+    },
+    /// A shortcut was pressed while the hotkeys were suspended for capture.
+    Captured(Captured),
+    /// The keyboard could not be watched for capture.
+    CaptureUnavailable,
     HotkeyRegistered {
         kind: HotkeyKind,
         hotkey: Hotkey,
@@ -480,6 +491,10 @@ struct Engine {
     monitor: Option<Monitor>,
     /// What the monitor was last told to listen for.
     bound: Vec<(Trigger, usize)>,
+    /// The "always active" choice the monitor was last told.
+    bound_in_text: bool,
+    /// Exists while the settings window waits for a shortcut.
+    capture: Option<CaptureHook>,
 
     tray: Option<Tray>,
     timer: Option<usize>,
@@ -555,6 +570,8 @@ fn run(
         site_timer: None,
         monitor: None,
         bound: Vec::new(),
+        bound_in_text: false,
+        capture: None,
         external: None,
         last_browser: 0,
         recent: Vec::new(),
@@ -605,6 +622,11 @@ fn run(
             WM_APP_HINT_CANCEL => eng.end_session(),
             WM_APP_SINGLE => eng.on_single_key(msg.wParam.0, msg.lParam.0 != 0),
             WM_APP_FOCUS_MOVED => eng.on_focus_moved(),
+            WM_APP_CAPTURED => {
+                if let Some(c) = capturehook::take() {
+                    eng.emit(Event::Captured(c));
+                }
+            }
             WM_APP_SCROLL_KEY => eng.on_scroll_key(msg.wParam.0, msg.lParam.0 != 0),
             WM_TIMER => {
                 let id = Some(msg.wParam.0);
@@ -675,7 +697,7 @@ impl Engine {
         };
         // Windows cuts tray tooltips at 127 characters.
         let profile: String = self.profile_name().chars().take(48).collect();
-        let hotkey = self.config.global.hint_hotkey.to_string();
+        let hotkey = self.config.global.hint_hotkey.label(layout::key_char);
         tr_args(key, &[("hotkey", &hotkey), ("profile", &profile)])
     }
 
@@ -730,6 +752,7 @@ impl Engine {
             self.unregister(k);
         }
         self.monitor = None;
+        self.capture = None;
         self.tray = None;
         for t in [
             self.timer.take(),
@@ -763,8 +786,17 @@ impl Engine {
                     self.end_scroll();
                     self.suspended = true;
                     self.sync_hotkeys();
+                    self.capture = None;
+                    match CaptureHook::install() {
+                        Ok(h) => self.capture = Some(h),
+                        Err(e) => {
+                            log::error!("shortcut capture unavailable: {e}");
+                            self.emit(Event::CaptureUnavailable);
+                        }
+                    }
                 }
                 Command::ResumeHotkeys => {
+                    self.capture = None;
                     self.suspended = false;
                     self.clear_failures();
                     self.sync_hotkeys();
@@ -1034,7 +1066,8 @@ impl Engine {
         let monitor_failed = self.sync_monitor();
         for (i, kind) in HotkeyKind::ALL.into_iter().enumerate() {
             // A combination can serve one function only.
-            let dup = wanted[i].is_some() && wanted[..i].contains(&wanted[i]);
+            let dup = wanted[i]
+                .is_some_and(|w| wanted[..i].iter().flatten().any(|other| other.overlaps(&w)));
             self.sync_slot(kind, wanted[i], dup, monitor_failed.as_deref());
         }
         self.bind_monitor();
@@ -1055,6 +1088,7 @@ impl Engine {
             self.bound.clear();
         } else if self.monitor.is_none() {
             self.bound.clear();
+            self.bound_in_text = false;
             match Monitor::start() {
                 Ok(m) => self.monitor = Some(m),
                 Err(e) => {
@@ -1078,9 +1112,11 @@ impl Engine {
             .enumerate()
             .filter_map(|(i, s)| Some((trigger(&s.active?.0)?, i)))
             .collect();
-        if bindings != self.bound {
-            m.bind(&bindings);
+        let in_text = self.fg.resolved.settings.typing_protection == TypingProtection::Always;
+        if bindings != self.bound || in_text != self.bound_in_text {
+            m.bind(&bindings, in_text);
             self.bound = bindings;
+            self.bound_in_text = in_text;
         }
     }
 
@@ -1096,6 +1132,16 @@ impl Engine {
             self.unregister(kind);
             return;
         };
+        // The profile in force turned single-key shortcuts off.
+        if desired.needs_typing_protection()
+            && self.fg.resolved.settings.typing_protection == TypingProtection::Off
+        {
+            if desired == kind.of(&self.config.global) {
+                self.emit(Event::HotkeyDisabled { kind });
+            }
+            self.unregister(kind);
+            return;
+        }
         if self.slots[i].active.map(|(h, _)| h) == Some(desired) {
             return;
         }

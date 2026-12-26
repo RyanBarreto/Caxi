@@ -997,6 +997,17 @@ pub fn single_key_focus(automation: &IUIAutomation, shell: bool) -> FocusKind {
     }
 }
 
+/// Whether the focused element says it is a password box.
+pub fn focus_is_password(automation: &IUIAutomation) -> bool {
+    unsafe {
+        automation
+            .GetFocusedElement()
+            .and_then(|el| el.CurrentIsPassword())
+            // No answer: assume the worst.
+            .map_or(true, |b| b.as_bool())
+    }
+}
+
 fn focus_control(ct: UIA_CONTROLTYPE_ID) -> FocusControl {
     // Edit controls include password boxes.
     if ct == UIA_EditControlTypeId {

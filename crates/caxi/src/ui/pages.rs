@@ -1,5 +1,6 @@
 //! The pages of the settings window.
 
+use crate::text;
 use caxi_core::i18n::{tr, tr_args};
 use caxi_core::{Language, LanguagePreference};
 use eframe::egui::{self, Color32, RichText, Ui};
@@ -65,7 +66,7 @@ impl CaxiApp {
                 for (i, (press, action)) in KINDS.iter().enumerate() {
                     match (&self.active_hotkeys[i], &self.hotkey_problems[i]) {
                         (Some(h), _) => {
-                            ui.label(tr_args(press, &[("hotkey", &h.to_string())]));
+                            ui.label(tr_args(press, &[("hotkey", &text::hotkey(h))]));
                         }
                         (None, Some(p)) => {
                             ui.label(RichText::new(p.text()).color(err(ui)));
@@ -224,7 +225,7 @@ impl CaxiApp {
         let key = self.draft.global.scroll_toggle_hotkey;
         hint(
             ui,
-            &tr_args("scroll.intro", &[("hotkey", &key.to_string())]),
+            &tr_args("scroll.intro", &[("hotkey", &text::hotkey(&key))]),
         );
         scroll_form(ui, &mut Form::Direct(&mut self.draft.global));
     }
@@ -326,7 +327,7 @@ impl CaxiApp {
         ] {
             ui.label(tr_args(
                 "about.shortcut_line",
-                &[("action", tr(what)), ("hotkey", &k.to_string())],
+                &[("action", tr(what)), ("hotkey", &text::hotkey(&k))],
             ));
         }
     }

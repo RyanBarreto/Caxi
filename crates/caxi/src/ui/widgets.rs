@@ -1,14 +1,20 @@
 //! Reusable controls: colour picker with HEX, opacity sliders, shortcut
 //! capture and the "inherit / customise" row used by profiles.
 
+use std::time::{Duration, Instant};
+
 use caxi_core::i18n::{tr, tr_args};
 use caxi_core::{Hotkey, Key, Message, Rgb};
+use caxi_windows::capture::Captured;
 use caxi_windows::Command;
 use eframe::egui::{self, RichText, Ui};
 
 pub use super::theme::{err, ok, warn};
 
-use crate::{capture, text};
+use crate::text;
+
+/// A capture left open this long is abandoned, giving the keyboard back.
+const CAPTURE_TIMEOUT: Duration = Duration::from_secs(30);
 
 const LABEL_WIDTH: f32 = 270.0;
 
@@ -17,24 +23,69 @@ const LABEL_WIDTH: f32 = 270.0;
 #[derive(Default)]
 pub struct Sx {
     pub capture: Option<String>,
-    modifier_tap: capture::ModifierTap,
+    started: Option<Instant>,
+    /// What the engine captured and the user has not confirmed yet.
+    pending: Option<Captured>,
+    /// Use the pressed side of a modifier instead of either side.
+    one_side: bool,
+    /// The same shortcut was pressed twice: confirms without the mouse.
+    repeated: bool,
+    unavailable: bool,
     pub cmds: Vec<Command>,
 }
 
 impl Sx {
-    fn start(&mut self, id: &str, suspend_hotkeys: bool) {
+    fn start(&mut self, id: &str) {
         self.stop();
-        self.modifier_tap = Default::default();
+        self.unavailable = false;
         self.capture = Some(id.to_string());
-        if suspend_hotkeys {
-            self.cmds.push(Command::SuspendHotkeys);
-        }
+        self.started = Some(Instant::now());
+        self.cmds.push(Command::SuspendHotkeys);
     }
 
     pub fn stop(&mut self) {
+        self.clear();
+        self.started = None;
         if self.capture.take().is_some() {
-            // Harmless when nothing was suspended: resuming re-syncs the registrations.
+            // Removes the capture hook and re-syncs the registrations.
             self.cmds.push(Command::ResumeHotkeys);
+        }
+    }
+
+    fn clear(&mut self) {
+        self.pending = None;
+        self.one_side = false;
+        self.repeated = false;
+    }
+
+    /// The engine captured a shortcut.
+    pub fn receive(&mut self, captured: Captured) {
+        if self.capture.is_none() {
+            return;
+        }
+        if self.pending == Some(captured) {
+            self.repeated = true;
+        } else {
+            self.clear();
+            self.pending = Some(captured);
+        }
+    }
+
+    pub fn capture_unavailable(&mut self) {
+        self.stop();
+        self.unavailable = true;
+    }
+
+    fn chosen(&self) -> Option<Hotkey> {
+        let c = self.pending?;
+        Some(c.sided.filter(|_| self.one_side).unwrap_or(c.hotkey))
+    }
+
+    fn expire(&mut self, ctx: &egui::Context) {
+        if self.started.is_some_and(|t| t.elapsed() >= CAPTURE_TIMEOUT) {
+            self.stop();
+        } else {
+            ctx.request_repaint_after(Duration::from_secs(1));
         }
     }
 }
@@ -150,35 +201,16 @@ pub fn bool_switch(ui: &mut Ui, v: &mut bool, text: &str) {
 /// Shortcut editor: shows the combination, "Alterar…" listens for a new one,
 /// and a text box allows typing it (needed for the Windows key).
 pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
-    let listening = sx.capture.as_deref() == Some(id);
     let err_id = ui.scope_id().with(("hk-err", id));
     ui.vertical(|ui| {
         ui.horizontal_wrapped(|ui| {
-            ui.label(RichText::new(hk.to_string()).monospace().size(15.0));
-            if listening {
-                ui.label(RichText::new(tr("widgets.press_combination")).color(warn(ui)));
-                let events = ui.ctx().input(|i| i.events.clone());
-                // A combination wins over a modifier released in the same frame.
-                let tapped = sx.modifier_tap.feed(&events);
-                if let Some(result) = capture::from_events(&events).or(tapped) {
-                    sx.stop();
-                    if let capture::Captured::Hotkey(h) = result {
-                        match h.validate() {
-                            Ok(()) => {
-                                *hk = h;
-                                ui.data_mut(|d| d.remove::<Message>(err_id));
-                            }
-                            Err(e) => {
-                                ui.data_mut(|d| d.insert_temp(err_id, text::hotkey_error(&e)));
-                            }
-                        }
-                    }
-                }
-            } else {
+            ui.label(RichText::new(text::hotkey(hk)).monospace().size(15.0));
+            if sx.capture.as_deref() != Some(id) {
                 let r = ui.button(tr("widgets.change"));
                 if r.clicked() {
                     r.surrender_focus(); // otherwise Space/Enter would click it again
-                    sx.start(id, true);
+                    ui.data_mut(|d| d.remove::<Message>(err_id));
+                    sx.start(id);
                 }
             }
             let typed_id = ui.scope_id().with(("hk-typed", id));
@@ -192,7 +224,9 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
                 && ui.input(|i| i.key_pressed(egui::Key::Enter))
                 && !buf.trim().is_empty()
             {
-                match buf.parse::<Hotkey>().and_then(|h| h.validate().map(|()| h)) {
+                let parsed = text::parse_typed(&buf, caxi_windows::layout::hotkey_for_char)
+                    .and_then(|h| h.validate().map(|()| h));
+                match parsed {
                     Ok(h) => {
                         *hk = h;
                         buf.clear();
@@ -205,13 +239,71 @@ pub fn hotkey_field(ui: &mut Ui, sx: &mut Sx, id: &str, hk: &mut Hotkey) {
             }
             ui.data_mut(|d| d.insert_temp(typed_id, buf));
         });
+        if sx.capture.as_deref() == Some(id) {
+            capture_panel(ui, sx, hk);
+        }
         if let Some(e) = ui.data_mut(|d| d.get_temp::<Message>(err_id)) {
             ui.label(RichText::new(e.text()).small().color(err(ui)));
+        }
+        if sx.unavailable {
+            hint(ui, tr("widgets.capture_unavailable"));
         }
         if hk.needs_typing_protection() {
             hint(ui, tr("hotkey.single_info"));
         }
+        if let Some(caution) = hk.caution() {
+            ui.label(RichText::new(tr(caution)).small().color(warn(ui)));
+        }
     });
+}
+
+/// What has been pressed so far, with Confirm, Clear and Cancel.
+fn capture_panel(ui: &mut Ui, sx: &mut Sx, hk: &mut Hotkey) {
+    let chosen = sx.chosen();
+    let problem = chosen.and_then(|h| h.validate().err());
+    let mut confirm = sx.repeated;
+    ui.horizontal_wrapped(|ui| {
+        match chosen {
+            Some(h) => ui.label(RichText::new(text::hotkey(&h)).monospace().size(15.0)),
+            None => ui.label(RichText::new(tr("widgets.press_combination")).color(warn(ui))),
+        };
+        if sx.pending.is_some_and(|c| c.sided.is_some()) {
+            let label = if sx.one_side {
+                tr("widgets.either_side")
+            } else {
+                tr("widgets.only_this_side")
+            };
+            if ui.small_button(label).clicked() {
+                sx.one_side = !sx.one_side;
+                sx.repeated = false;
+            }
+        }
+    });
+    let valid = chosen.filter(|_| problem.is_none());
+    ui.horizontal(|ui| {
+        confirm |= ui
+            .add_enabled(valid.is_some(), egui::Button::new(tr("widgets.confirm")))
+            .clicked();
+        if ui.button(tr("widgets.clear")).clicked() {
+            sx.clear();
+        }
+        if ui.button(tr("common.cancel")).clicked() {
+            sx.stop();
+        }
+    });
+    if let Some(e) = &problem {
+        ui.label(
+            RichText::new(text::hotkey_error(e).text())
+                .small()
+                .color(err(ui)),
+        );
+    }
+    hint(ui, tr("widgets.confirm_hint"));
+    if let (true, Some(h)) = (confirm, valid) {
+        *hk = h;
+        sx.stop();
+    }
+    sx.expire(ui.ctx());
 }
 
 /// Single-key editor for scroll bindings.
@@ -220,18 +312,23 @@ pub fn key_field(ui: &mut Ui, sx: &mut Sx, id: &str, k: &mut Key) {
     ui.horizontal(|ui| {
         if listening {
             ui.label(RichText::new(tr("widgets.press_key")).color(warn(ui)));
-            let events = ui.ctx().input(|i| i.events.clone());
-            if let Some(new) = capture::single_key(&events) {
-                *k = new;
+            // Esc is a valid binding here, so cancelling is done with the button.
+            let plain = sx
+                .chosen()
+                .filter(|h| !h.ctrl && !h.alt && !h.win && !h.altgr && !h.key.is_modifier());
+            if let Some(h) = plain {
+                *k = h.key;
                 sx.stop();
             }
             if ui.small_button(tr("common.cancel")).clicked() {
                 sx.stop();
             }
+            sx.expire(ui.ctx());
         } else {
-            let r = ui.button(RichText::new(k.to_string()).monospace());
+            let shown = text::hotkey(&Hotkey::single(*k));
+            let r = ui.button(RichText::new(shown).monospace());
             if r.on_hover_text(tr("widgets.key_tooltip")).clicked() {
-                sx.start(id, false);
+                sx.start(id);
             }
         }
     });

@@ -17,7 +17,7 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::thread::{self, JoinHandle};
 
 use caxi_core::single::{Moment, Physical, SingleKeys, Trigger, Windows};
-use caxi_core::{always_typing, watchdog_expired, FocusKind};
+use caxi_core::{always_typing, secure_context, watchdog_expired, FocusKind};
 use windows::core::{Error, Result};
 use windows::Win32::Foundation::{E_FAIL, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::Com::{CoInitializeEx, CoUninitialize, COINIT_MULTITHREADED};
@@ -30,7 +30,8 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::keymap::physical_key;
+use crate::keymap::{normalized_vk, physical_key};
+use crate::layout;
 use crate::{keyhook, process, uia};
 
 /// To the engine: `wParam` = shortcut slot, `lParam` = 1 for a modifier tap.
@@ -74,10 +75,21 @@ pub fn ack() {
     PENDING_MS.store(0, Ordering::SeqCst);
 }
 
+/// Whether `vk` with the modifiers held right now is a shortcut.
 pub fn is_bound(vk: u32) -> bool {
+    let (shift, altgr) = (down_now(0x10), altgr_now());
     state()
         .as_ref()
-        .is_some_and(|s| s.is_bound_key(vk as usize))
+        .is_some_and(|s| s.is_bound_chord(vk as usize, shift, altgr))
+}
+
+fn down_now(vk: i32) -> bool {
+    unsafe { GetAsyncKeyState(vk) as u16 & 0x8000 != 0 }
+}
+
+/// AltGr is the right Alt together with the Ctrl that Windows invented for it.
+fn altgr_now() -> bool {
+    down_now(0xA5) && state().as_ref().is_some_and(SingleKeys::altgr_ctrl_down)
 }
 
 pub fn is_held(vk: u32) -> bool {
@@ -124,9 +136,10 @@ impl Monitor {
         }
     }
 
-    pub fn bind(&self, bindings: &[(Trigger, usize)]) {
+    pub fn bind(&self, bindings: &[(Trigger, usize)], act_in_text: bool) {
         if let Some(s) = state().as_mut() {
             s.bind(bindings);
+            s.gate.set_act_in_text(act_in_text);
         }
         post(self.thread_id, WM_REFOCUS, 0, 0);
     }
@@ -170,19 +183,20 @@ fn windows_now() -> (Windows, bool) {
     }
 }
 
-/// Whether any key or mouse button other than `vk` is physically down.
-fn others_down(vk: u32) -> bool {
+/// Whether any key or mouse button other than `vk` (and those in `ignore`)
+/// is physically down.
+fn others_down(vk: u32, ignore: &[u32]) -> bool {
     // 0x10..=0x12 repeat what the left/right codes already say.
     (1..=254u32)
-        .filter(|&k| k != vk && !(0x10..=0x12).contains(&k))
-        .any(|k| unsafe { GetAsyncKeyState(k as i32) } as u16 & 0x8000 != 0)
+        .filter(|&k| k != vk && !(0x10..=0x12).contains(&k) && !ignore.contains(&k))
+        .any(|k| down_now(k as i32))
 }
 
 // ───────── monitor thread ─────────
 
 struct Probe {
     tx: Sender<(u64, Windows)>,
-    rx: Receiver<(u64, Windows, FocusKind)>,
+    rx: Receiver<(u64, Windows, FocusKind, bool)>,
     /// Epoch and start time of the unanswered question.
     inflight: Option<(u64, u64)>,
 }
@@ -195,10 +209,10 @@ impl Probe {
             let com = CoInitializeEx(None, COINIT_MULTITHREADED);
             let automation = uia::create_automation().ok();
             while let Ok((epoch, windows)) = requests.recv() {
-                let kind = automation
+                let (kind, secure) = automation
                     .as_ref()
-                    .map_or(FocusKind::Unknown, |a| identify(a, windows));
-                if answers.send((epoch, windows, kind)).is_err() {
+                    .map_or((FocusKind::Unknown, true), |a| identify(a, windows));
+                if answers.send((epoch, windows, kind, secure)).is_err() {
                     break;
                 }
                 post(monitor, WM_ANSWER, 0, 0);
@@ -219,26 +233,33 @@ impl Probe {
 fn identify(
     automation: &windows::Win32::UI::Accessibility::IUIAutomation,
     windows: Windows,
-) -> FocusKind {
+) -> (FocusKind, bool) {
     let fg = HWND(windows.foreground as *mut _);
     // Caxi's own settings window, whatever the program file is called: its
     // widgets are invisible to UI Automation.
     let mut pid = 0u32;
     unsafe { GetWindowThreadProcessId(fg, Some(&mut pid)) };
     if pid == std::process::id() {
-        return FocusKind::Text;
+        return (FocusKind::Text, true);
     }
     let class = process::class_name(fg);
     let focus_class = process::class_name(HWND(windows.focus as *mut _));
     let exe = process::exe_name(fg);
+    let secure = secure_context(&exe, &class) || secure_context("", &focus_class);
     if always_typing(&exe, &class) || always_typing("", &focus_class) {
-        return FocusKind::Text;
+        // Still ask whether it is a password box: "always active" needs that.
+        return (
+            FocusKind::Text,
+            secure || uia::focus_is_password(automation),
+        );
     }
     let shell = matches!(
         class.as_str(),
         "Progman" | "WorkerW" | "Shell_TrayWnd" | "Shell_SecondaryTrayWnd"
     );
-    uia::single_key_focus(automation, shell)
+    let kind = uia::single_key_focus(automation, shell);
+    let password = kind == FocusKind::Text && uia::focus_is_password(automation);
+    (kind, secure || password)
 }
 
 /// Asks about the focus if there is a reason to and it is a good moment.
@@ -318,14 +339,17 @@ fn run(ready: Sender<Result<u32>>) {
                 }
                 WM_ANSWER => {
                     let mut retry = false;
-                    while let Ok((epoch, asked, kind)) = probe.rx.try_recv() {
+                    while let Ok((epoch, asked, kind, secure)) = probe.rx.try_recv() {
+                        // A classification only: no window title, no text.
+                        log::debug!("focus classified: {kind:?}, secure: {secure}");
                         probe.inflight = None;
                         let (current, _) = windows_now();
                         if let Some(s) = state().as_mut() {
                             if current != asked {
                                 s.focus_changed(now_ms());
                                 retry = true;
-                            } else if !s.gate.answer(epoch, kind, current, now_ms()) {
+                            } else if !s.gate.answer_secure(epoch, kind, secure, current, now_ms())
+                            {
                                 retry = true;
                             }
                         }
@@ -437,7 +461,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 if down {
                     moved();
                 }
-            } else if on_key(kb.vkCode, kb.scanCode, down) {
+            } else if on_key(
+                normalized_vk(kb.vkCode, kb.flags.0 & LLKHF_EXTENDED.0 != 0),
+                kb.scanCode,
+                down,
+            ) {
                 return LRESULT(1);
             }
         }
@@ -455,12 +483,29 @@ fn on_key(vk: u32, scan: u32, down: bool) -> bool {
     let physical = physical_key(vk, scan);
     let now = now_ms();
     let (windows, caret) = windows_now();
-    let relevant = physical != Physical::Key || is_bound(vk);
+    let is_key = physical == Physical::Key;
+    let altgr = altgr_now();
+    let shift = down_now(0x10);
+    let (bound, altgr_ctrl) = state().as_ref().map_or((false, false), |s| {
+        (s.is_bound_key(vk as usize), s.altgr_ctrl_down())
+    });
+    let relevant = !is_key || bound;
+    // Shift and AltGr are part of a key's shortcut; the Ctrl of AltGr is part
+    // of the right Alt.
+    let ignore: &[u32] = match (is_key, altgr) {
+        (true, true) => &[0xA0, 0xA1, 0xA2, 0xA5],
+        (true, false) => &[0xA0, 0xA1],
+        (false, _) if vk == 0xA5 && altgr_ctrl => &[0xA2],
+        _ => &[],
+    };
     let pending = PENDING_MS.load(Ordering::SeqCst);
     let moment = Moment {
         now,
         windows,
-        others_down: relevant && others_down(vk),
+        others_down: relevant && others_down(vk, ignore),
+        shift,
+        altgr,
+        dead_key: is_key && down && layout::is_dead_key(vk),
         caret,
         reserved: pending != 0 && watchdog_expired(now, pending),
     };
@@ -475,7 +520,7 @@ fn on_key(vk: u32, scan: u32, down: bool) -> bool {
             ENGINE.load(Ordering::SeqCst),
             WM_APP_SINGLE,
             slot,
-            isize::from(physical != Physical::Key),
+            isize::from(!is_key),
         );
     }
     if decision.mask_menu {
