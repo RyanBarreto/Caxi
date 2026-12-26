@@ -7,7 +7,6 @@
 #![cfg_attr(not(windows), allow(dead_code))]
 
 mod branding;
-mod capture;
 mod logger;
 mod settings;
 mod text;

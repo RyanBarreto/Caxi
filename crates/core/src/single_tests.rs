@@ -21,6 +21,9 @@ fn at(now: u64) -> Moment {
         now,
         windows: HERE,
         others_down: false,
+        shift: false,
+        altgr: false,
+        dead_key: false,
         caret: false,
         reserved: false,
     }
@@ -37,9 +40,9 @@ fn held(now: u64) -> Moment {
 fn setup(kind: FocusKind) -> SingleKeys {
     let mut s = SingleKeys::default();
     s.bind(&[
-        (Trigger::Key(Z as u8), 0),
-        (Trigger::Key(X as u8), 1),
-        (Trigger::Ctrl, 2),
+        (Trigger::key(Z as u8), 0),
+        (Trigger::key(X as u8), 1),
+        (Trigger::Ctrl(Side::Any), 2),
     ]);
     assert!(s.gate.answer(s.gate.epoch(), kind, HERE, 1000));
     s
@@ -77,7 +80,7 @@ fn unknown_focus_or_no_answer_keeps_the_key() {
     let mut s = setup(FocusKind::Unknown);
     assert_eq!(tap(&mut s, Z, Physical::Key, 1100), None);
     let mut s = SingleKeys::default();
-    s.bind(&[(Trigger::Key(Z as u8), 0)]);
+    s.bind(&[(Trigger::key(Z as u8), 0)]);
     assert_eq!(tap(&mut s, Z, Physical::Key, 1100), None);
 }
 
@@ -202,8 +205,8 @@ fn ctrl_tapped_alone_fires_on_release() {
 #[test]
 fn alt_and_shift_taps_and_the_menu_mask() {
     for (trigger, physical, vk, mask) in [
-        (Trigger::Alt, Physical::Alt, LALT, true),
-        (Trigger::Shift, Physical::Shift, LSHIFT, false),
+        (Trigger::Alt(Side::Any), Physical::Alt, LALT, true),
+        (Trigger::Shift(Side::Any), Physical::Shift, LSHIFT, false),
     ] {
         let mut s = setup(FocusKind::NotText);
         s.bind(&[(trigger, 0)]);
@@ -215,7 +218,7 @@ fn alt_and_shift_taps_and_the_menu_mask() {
 #[test]
 fn no_menu_mask_while_typing() {
     let mut s = setup(FocusKind::Text);
-    s.bind(&[(Trigger::Alt, 0)]);
+    s.bind(&[(Trigger::Alt(Side::Any), 0)]);
     assert!(!s.key_down(LALT, Physical::Alt, at(1100)).mask_menu);
 }
 
@@ -317,6 +320,212 @@ fn unbound_modifiers_and_keys_do_nothing() {
     let mut s = setup(FocusKind::NotText);
     assert_eq!(tap(&mut s, LSHIFT, Physical::Shift, 1100), None);
     assert_eq!(tap(&mut s, C, Physical::Key, 1200), None);
+    s.bind(&[]);
+    assert!(!s.has_bindings());
+}
+
+// ───────── 2.0.8 ─────────
+
+fn bound(bindings: &[(Trigger, usize)]) -> SingleKeys {
+    let mut s = SingleKeys::default();
+    s.bind(bindings);
+    refresh(&mut s, 1000);
+    s
+}
+
+fn shifted(now: u64) -> Moment {
+    Moment {
+        shift: true,
+        ..at(now)
+    }
+}
+
+fn altgr(now: u64) -> Moment {
+    Moment {
+        altgr: true,
+        ..at(now)
+    }
+}
+
+#[test]
+fn every_kind_of_key_fires_once_outside_a_text_field() {
+    // Letters, digits, keypad, editing, navigation, toggles, punctuation.
+    let vks = (0x30..=0x39u8)
+        .chain(0x41..=0x5A)
+        .chain(0x60..=0x6F)
+        .chain(0x70..=0x87)
+        .chain([0x08, 0x09, 0x0D, 0x0E, 0x13, 0x14, 0x1B, 0x90, 0x91])
+        .chain(0x20..=0x28)
+        .chain([0x2D, 0x2E])
+        .chain(0xBA..=0xC2)
+        .chain(0xDB..=0xDF)
+        .chain([0xE2]);
+    for vk in vks {
+        let mut s = bound(&[(Trigger::key(vk), 0)]);
+        let vk = vk as usize;
+        let d = s.key_down(vk, Physical::Key, at(1100));
+        assert_eq!((d.swallow, d.fire), (true, Some(0)), "vk {vk:#x}");
+        // Auto-repeat is consumed and does not run the function again.
+        let d = s.key_down(vk, Physical::Key, at(1150));
+        assert_eq!((d.swallow, d.fire), (true, None), "vk {vk:#x}");
+        assert!(s.key_up(vk, Physical::Key, at(1200)).swallow, "vk {vk:#x}");
+    }
+}
+
+#[test]
+fn shift_and_altgr_select_different_shortcuts() {
+    let one = 0x31;
+    let mut s = bound(&[
+        (Trigger::key(one), 0),
+        (
+            Trigger::Key {
+                vk: one,
+                shift: true,
+                altgr: false,
+            },
+            1,
+        ),
+        (
+            Trigger::Key {
+                vk: one,
+                shift: false,
+                altgr: true,
+            },
+            2,
+        ),
+    ]);
+    let one = one as usize;
+    for (moment, slot) in [(at(1100), 0), (shifted(1200), 1), (altgr(1300), 2)] {
+        assert_eq!(s.key_down(one, Physical::Key, moment).fire, Some(slot));
+        s.key_up(one, Physical::Key, moment);
+    }
+}
+
+#[test]
+fn shift_plus_a_bound_letter_types_the_capital() {
+    let mut s = bound(&[(Trigger::key(Z as u8), 0)]);
+    let d = s.key_down(Z, Physical::Key, shifted(1100));
+    assert_eq!((d.swallow, d.fire), (false, None));
+}
+
+#[test]
+fn a_side_specific_modifier_wins_over_the_generic_one() {
+    const RSHIFT: usize = 0xA1;
+    let mut s = bound(&[
+        (Trigger::Shift(Side::Any), 0),
+        (Trigger::Shift(Side::Right), 1),
+        (Trigger::Ctrl(Side::Left), 2),
+    ]);
+    assert_eq!(tap(&mut s, LSHIFT, Physical::Shift, 1100), Some(0));
+    assert_eq!(tap(&mut s, RSHIFT, Physical::Shift, 1200), Some(1));
+    assert_eq!(tap(&mut s, LCTRL, Physical::Ctrl, 1300), Some(2));
+    assert_eq!(tap(&mut s, RCTRL, Physical::Ctrl, 1400), None);
+}
+
+fn altgr_tap(s: &mut SingleKeys, now: u64) -> (bool, Option<usize>) {
+    s.key_down(LCTRL, Physical::AltGrCtrl, at(now));
+    let down = s.key_down(RALT, Physical::Alt, at(now + 1));
+    s.key_up(LCTRL, Physical::AltGrCtrl, at(now + 40));
+    let up = s.key_up(RALT, Physical::Alt, at(now + 41));
+    (down.swallow || up.swallow, down.fire.or(up.fire))
+}
+
+#[test]
+fn altgr_is_never_taken_for_alt_or_ctrl() {
+    let mut s = bound(&[(Trigger::Alt(Side::Any), 0), (Trigger::Ctrl(Side::Any), 1)]);
+    assert_eq!(altgr_tap(&mut s, 1100), (false, None));
+}
+
+#[test]
+fn right_alt_asked_for_by_name_acts_on_an_altgr_tap_only() {
+    let mut s = bound(&[(Trigger::Alt(Side::Right), 0)]);
+    assert_eq!(altgr_tap(&mut s, 1100), (false, Some(0)));
+    // AltGr+Q types a character: the tap is spoiled.
+    s.key_down(LCTRL, Physical::AltGrCtrl, at(1200));
+    s.key_down(RALT, Physical::Alt, at(1201));
+    assert!(!s.key_down(0x51, Physical::Key, altgr(1210)).swallow);
+    s.key_up(0x51, Physical::Key, altgr(1220));
+    refresh(&mut s, 1230);
+    s.key_up(LCTRL, Physical::AltGrCtrl, at(1240));
+    assert_eq!(s.key_up(RALT, Physical::Alt, at(1241)).fire, None);
+}
+
+#[test]
+fn without_altgr_the_right_alt_is_an_alt() {
+    let mut s = bound(&[(Trigger::Alt(Side::Any), 0)]);
+    assert_eq!(tap(&mut s, RALT, Physical::Alt, 1100), Some(0));
+}
+
+#[test]
+fn a_dead_key_is_followed_by_its_letter_even_when_that_letter_is_bound() {
+    const ACUTE: usize = 0xDB;
+    let mut s = bound(&[(Trigger::key(b'E'), 0)]);
+    let dead = Moment {
+        dead_key: true,
+        ..at(1100)
+    };
+    assert!(!s.key_down(ACUTE, Physical::Key, dead).swallow);
+    s.key_up(ACUTE, Physical::Key, dead);
+    refresh(&mut s, 1400);
+    assert!(!s.key_down(0x45, Physical::Key, at(1410)).swallow, "é");
+    s.key_up(0x45, Physical::Key, at(1420));
+    refresh(&mut s, 1700);
+    assert_eq!(s.key_down(0x45, Physical::Key, at(1710)).fire, Some(0));
+}
+
+#[test]
+fn a_bound_dead_key_is_consumed_and_starts_no_composition() {
+    const ACUTE: usize = 0xDB;
+    let mut s = bound(&[(Trigger::key(ACUTE as u8), 0), (Trigger::key(b'E'), 1)]);
+    let dead = Moment {
+        dead_key: true,
+        ..at(1100)
+    };
+    assert_eq!(s.key_down(ACUTE, Physical::Key, dead).fire, Some(0));
+    s.key_up(ACUTE, Physical::Key, dead);
+    assert_eq!(s.key_down(0x45, Physical::Key, at(1200)).fire, Some(1));
+}
+
+#[test]
+fn always_active_acts_in_text_fields_but_not_in_secure_or_unknown_ones() {
+    let mut s = bound(&[(Trigger::key(Z as u8), 0)]);
+    s.gate.set_act_in_text(true);
+    let caret = Moment {
+        caret: true,
+        ..at(1100)
+    };
+    assert!(s
+        .gate
+        .answer_secure(s.gate.epoch(), FocusKind::Text, false, HERE, 1000));
+    assert_eq!(s.key_down(Z, Physical::Key, caret).fire, Some(0));
+    s.key_up(Z, Physical::Key, caret);
+    assert!(s
+        .gate
+        .answer_secure(s.gate.epoch(), FocusKind::Text, true, HERE, 1200));
+    assert!(!s.key_down(Z, Physical::Key, at(1210)).swallow, "password");
+    s.key_up(Z, Physical::Key, at(1220));
+    s.gate
+        .answer(s.gate.epoch(), FocusKind::Unknown, HERE, 1400);
+    assert!(!s.key_down(Z, Physical::Key, at(1410)).swallow, "unknown");
+}
+
+#[test]
+fn an_unknown_focus_recovers_with_the_next_answer() {
+    let mut s = bound(&[(Trigger::key(Z as u8), 0)]);
+    s.focus_changed(2000);
+    assert_eq!(tap(&mut s, Z, Physical::Key, 2010), None);
+    s.focus_changed(2100);
+    refresh(&mut s, 2300);
+    assert_eq!(tap(&mut s, Z, Physical::Key, 2310), Some(0));
+}
+
+#[test]
+fn rebinding_drops_the_old_key_at_once() {
+    let mut s = bound(&[(Trigger::key(Z as u8), 0)]);
+    s.bind(&[(Trigger::key(X as u8), 0)]);
+    assert_eq!(tap(&mut s, Z, Physical::Key, 1100), None);
+    refresh(&mut s, 1300);
+    assert_eq!(tap(&mut s, X, Physical::Key, 1310), Some(0));
     s.bind(&[]);
     assert!(!s.has_bindings());
 }

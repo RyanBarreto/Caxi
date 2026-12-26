@@ -3,7 +3,7 @@
 
 use caxi_core::i18n::{tr, tr_args};
 use caxi_core::scroll::SPEED_NAME_KEYS;
-use caxi_core::{Appearance, Overrides, ScrollDelivery, Settings};
+use caxi_core::{Appearance, Overrides, ScrollDelivery, Settings, TypingProtection};
 use eframe::egui::{self, RichText, Ui};
 
 use super::preview;
@@ -210,21 +210,21 @@ pub fn shortcuts_form(ui: &mut Ui, sx: &mut Sx, form: &mut Form, show_global_key
             ui,
             tr("shortcuts.show_labels"),
             t!(form, hint_hotkey),
-            |v| v.to_string(),
+            text::hotkey,
             |ui, v| hotkey_field(ui, sx, "hint", v),
         );
         row(
             ui,
             tr("shortcuts.taskbar_labels"),
             t!(form, taskbar_hotkey),
-            |v| v.to_string(),
+            text::hotkey,
             |ui, v| hotkey_field(ui, sx, "taskbar", v),
         );
         row(
             ui,
             tr("shortcuts.toggle_scroll"),
             t!(form, scroll_toggle_hotkey),
-            |v| v.to_string(),
+            text::hotkey,
             |ui, v| hotkey_field(ui, sx, "scroll", v),
         );
     } else {
@@ -243,6 +243,7 @@ pub fn shortcuts_form(ui: &mut Ui, sx: &mut Sx, form: &mut Form, show_global_key
             );
         }
     }
+    protection_row(ui, form);
     section(ui, tr("shortcuts.scroll_keys"));
     row(
         ui,
@@ -280,6 +281,36 @@ pub fn shortcuts_form(ui: &mut Ui, sx: &mut Sx, form: &mut Form, show_global_key
         },
     );
     hint(ui, tr("shortcuts.scroll_keys_hint"));
+}
+
+fn protection_row(ui: &mut Ui, form: &mut Form) {
+    section(ui, tr("protection.title"));
+    row(
+        ui,
+        tr("protection.title"),
+        t!(form, typing_protection),
+        |v| tr(v.label_key()).to_string(),
+        |ui, v| {
+            egui::ComboBox::from_id_salt(ui.scope_id().with("typing-protection"))
+                .selected_text(tr(v.label_key()))
+                .show_ui(ui, |ui| {
+                    for mode in TypingProtection::ALL {
+                        ui.selectable_value(v, mode, tr(mode.label_key()));
+                    }
+                });
+        },
+    );
+    match form.effective().typing_protection {
+        TypingProtection::Smart => hint(ui, tr("protection.smart_hint")),
+        TypingProtection::Always => {
+            ui.label(
+                RichText::new(tr("protection.always_warning"))
+                    .small()
+                    .color(warn(ui)),
+            );
+        }
+        TypingProtection::Off => hint(ui, tr("protection.off_hint")),
+    }
 }
 
 pub fn scroll_form(ui: &mut Ui, form: &mut Form) {

@@ -40,7 +40,7 @@ fn check_settings(out: &mut Vec<Message>, who: &Message, s: &Settings) {
     for c in s.hotkey_conflicts() {
         out.push(
             problem("validation.same_hotkey", who)
-                .arg("hotkey", c.hotkey)
+                .arg("hotkey", text::hotkey(&c.hotkey))
                 .msg("a", Message::new(c.a))
                 .msg("b", Message::new(c.b)),
         );
@@ -48,7 +48,7 @@ fn check_settings(out: &mut Vec<Message>, who: &Message, s: &Settings) {
     for (function, hotkey) in s.single_key_scroll_clashes() {
         out.push(
             problem("validation.single_scroll_key", who)
-                .arg("hotkey", hotkey)
+                .arg("hotkey", text::hotkey(&hotkey))
                 .msg("a", Message::new(function)),
         );
     }

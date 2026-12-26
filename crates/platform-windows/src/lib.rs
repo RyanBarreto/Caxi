@@ -17,10 +17,12 @@
 #[cfg(windows)]
 pub mod apps;
 pub mod autostart;
+pub mod capture;
 pub mod keymap;
 pub mod locale;
 
 #[cfg(windows)]
+mod capturehook;
 #[cfg(windows)]
 pub mod dialogs;
 #[cfg(windows)]
@@ -33,6 +35,8 @@ mod gdi;
 pub mod instance;
 #[cfg(windows)]
 mod keyhook;
+#[cfg(windows)]
+pub mod layout;
 #[cfg(windows)]
 mod overlay;
 #[cfg(windows)]

@@ -325,6 +325,34 @@ const ALWAYS_TYPING: &[&str] = &[
     "searchui.exe",
 ];
 
+/// Terminals ask for passwords without saying so: single keys never act in
+/// them, not even in the "always active" mode.
+const TERMINALS: &[&str] = &[
+    "windowsterminal.exe",
+    "wt.exe",
+    "openconsole.exe",
+    "conhost.exe",
+    "cmd.exe",
+    "powershell.exe",
+    "pwsh.exe",
+    "mintty.exe",
+    "bash.exe",
+    "git-bash.exe",
+    "putty.exe",
+    "alacritty.exe",
+    "wezterm-gui.exe",
+    "conemu64.exe",
+    "conemu.exe",
+    "tabby.exe",
+    "hyper.exe",
+];
+
+/// Whether this program or window may be reading a password unannounced.
+pub fn secure_context(exe: &str, window_class: &str) -> bool {
+    TERMINALS.contains(&exe.to_ascii_lowercase().as_str())
+        || CONSOLE_CLASSES.contains(&window_class.to_ascii_lowercase().as_str())
+}
+
 /// Window classes of consoles, whatever program owns them.
 const CONSOLE_CLASSES: &[&str] = &[
     "consolewindowclass",
@@ -362,7 +390,13 @@ pub struct FocusDetails {
 /// [`classify_focus`]: "not text" must be a positive finding.
 pub fn classify_single_focus(d: FocusDetails) -> FocusKind {
     let writable = d.value == Writability::Writable || d.text == Writability::Writable;
-    if d.text_edit || (d.may_be_custom_editor && writable) {
+    // Chromium offers `TextEdit` on the root of every web page, so the
+    // pattern alone does not mean that something can be typed there. An
+    // element that says it is read-only is believed.
+    let read_only =
+        !writable && (d.value == Writability::ReadOnly || d.text == Writability::ReadOnly);
+    let writable_document = d.control == FocusControl::Document && writable;
+    if (d.text_edit && !read_only) || writable_document || (d.may_be_custom_editor && writable) {
         return FocusKind::Text;
     }
     if d.shell {
@@ -381,6 +415,32 @@ pub fn classify_single_focus(d: FocusDetails) -> FocusKind {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn web(control: FocusControl, value: Writability, text: Writability) -> FocusKind {
+        classify_single_focus(FocusDetails {
+            control,
+            value,
+            text,
+            text_edit: true,
+            may_be_custom_editor: false,
+            opaque: false,
+            shell: false,
+        })
+    }
+
+    #[test]
+    fn a_read_only_web_page_is_not_a_text_field() {
+        // Regression (2.0.7): every Chrome and Edge page counted as typing.
+        use FocusControl::Document;
+        use Writability::*;
+        assert_eq!(web(Document, ReadOnly, ReadOnly), FocusKind::NotText);
+        // A page that contains inputs answers "mixed", read as Unclear.
+        assert_eq!(web(Document, ReadOnly, Unclear), FocusKind::NotText);
+        assert_eq!(web(Document, Writable, Writable), FocusKind::Text);
+        assert_eq!(web(Document, ReadOnly, Writable), FocusKind::Text);
+        assert_eq!(web(Document, Unclear, Unclear), FocusKind::Text);
+        assert_eq!(web(FocusControl::Edit, ReadOnly, ReadOnly), FocusKind::Text);
+    }
 
     const ON: bool = true;
 

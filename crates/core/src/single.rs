@@ -11,6 +11,9 @@
 //!   and the release follow the press.
 //! * Ctrl, Alt and Shift are never consumed. They act when released after a
 //!   short tap during which nothing else happened.
+//! * Shift and AltGr are part of a shortcut: "1", "Shift+1" and "AltGr+1" are
+//!   three different ones.
+//! * After a dead key the next key is always delivered, so accents compose.
 //! * Nothing about what is typed is kept: only which keys are currently down,
 //!   and no history.
 
@@ -23,8 +26,9 @@ pub const SETTLE_MS: u64 = 120;
 /// A "this is not a text field" answer older than this is not trusted.
 pub const FOCUS_TTL_MS: u64 = 1500;
 
-/// A modifier held longer than this is not a tap.
-pub const TAP_MAX_MS: u64 = 700;
+/// A modifier held longer than this is not a tap. Generous on purpose: people
+/// with limited dexterity release keys slowly.
+pub const TAP_MAX_MS: u64 = 1000;
 
 /// The foreground window and the window inside it that has keyboard focus.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -41,11 +45,20 @@ pub struct FocusGate {
     answered_at: u64,
     changed_at: u64,
     epoch: u64,
+    /// A password field, a terminal or Caxi's own window.
+    secure: bool,
+    /// [`TypingProtection::Always`] is in force.
+    act_in_text: bool,
 }
 
 impl FocusGate {
     /// Something may have moved the focus: forget what was known. Answers to
     /// questions asked before this moment are discarded.
+    /// A system caret means typing, unless the user asked to act anyway.
+    pub fn caret_blocks(&self, caret: bool) -> bool {
+        caret && !self.act_in_text
+    }
+
     pub fn invalidate(&mut self, now: u64) {
         self.epoch = self.epoch.wrapping_add(1);
         self.kind = FocusKind::Unknown;
@@ -68,14 +81,41 @@ impl FocusGate {
             return false;
         }
         self.kind = kind;
+        self.secure = false;
         self.windows = windows;
         self.answered_at = now;
         true
     }
 
+    /// Like [`Self::answer`], for a focus that may be reading a secret.
+    pub fn answer_secure(
+        &mut self,
+        epoch: u64,
+        kind: FocusKind,
+        secure: bool,
+        windows: Windows,
+        now: u64,
+    ) -> bool {
+        let accepted = self.answer(epoch, kind, windows, now);
+        if accepted {
+            self.secure = secure;
+        }
+        accepted
+    }
+
+    /// Whether single keys also act in ordinary text fields.
+    pub fn set_act_in_text(&mut self, on: bool) {
+        self.act_in_text = on;
+    }
+
     /// Whether a single key may be taken from the application right now.
     pub fn allows(&self, windows: Windows, now: u64) -> bool {
-        self.kind == FocusKind::NotText
+        let acceptable = match self.kind {
+            FocusKind::NotText => true,
+            FocusKind::Text => self.act_in_text && !self.secure,
+            FocusKind::Unknown => false,
+        };
+        acceptable
             && windows.foreground != 0
             && windows == self.windows
             && now.saturating_sub(self.answered_at) <= FOCUS_TTL_MS
@@ -90,8 +130,9 @@ pub enum Physical {
     Ctrl,
     Alt,
     Shift,
-    /// Win, AltGr (right Alt and the left Ctrl Windows invents for it) and
-    /// fake Shift events: never a shortcut, but they spoil a tap.
+    /// The left Ctrl that Windows invents when AltGr goes down.
+    AltGrCtrl,
+    /// Win and fake Shift events: never a shortcut, but they spoil a tap.
     OtherModifier,
 }
 
@@ -100,8 +141,15 @@ pub enum Physical {
 pub struct Moment {
     pub now: u64,
     pub windows: Windows,
-    /// Another key, modifier or mouse button is physically down.
+    /// Another key, modifier or mouse button is physically down. For a key
+    /// that is not a modifier, Shift and AltGr do not count here.
     pub others_down: bool,
+    /// Shift is held.
+    pub shift: bool,
+    /// AltGr (not Ctrl+Alt) is held.
+    pub altgr: bool,
+    /// The key of this event is a dead key of the active layout.
+    pub dead_key: bool,
     /// A system text caret exists in the foreground window.
     pub caret: bool,
     /// Caxi is not keeping up with activations: stop taking keys.
@@ -130,108 +178,192 @@ struct Candidate {
     epoch: u64,
 }
 
+const VK_LSHIFT: usize = 0xA0;
+const VK_LCTRL: usize = 0xA2;
+const VK_LALT: usize = 0xA4;
+const VK_RALT: usize = 0xA5;
+
+/// Which of the two modifier keys a binding asks for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Side {
+    Any = 0,
+    Left = 1,
+    Right = 2,
+}
+
+fn side_of(vk: usize) -> Side {
+    match vk {
+        VK_LSHIFT | VK_LCTRL | VK_LALT => Side::Left,
+        0xA1 | 0xA3 | VK_RALT => Side::Right,
+        _ => Side::Any,
+    }
+}
+
 /// The whole state of the single-key shortcuts.
 pub struct SingleKeys {
     pub gate: FocusGate,
-    /// Slot bound to each virtual-key code of a non-modifier key.
-    keys: [Option<usize>; 256],
-    ctrl: Option<usize>,
-    alt: Option<usize>,
-    shift: Option<usize>,
+    /// Slot bound to each key, by `Shift | AltGr << 1`.
+    keys: Box<[[Option<usize>; 4]; 256]>,
+    ctrl: [Option<usize>; 3],
+    alt: [Option<usize>; 3],
+    shift: [Option<usize>; 3],
     presses: Box<[KeyPress; 256]>,
     candidate: Option<Candidate>,
+    /// The invented Ctrl of AltGr is down: the right Alt is AltGr.
+    altgr_ctrl: bool,
+    /// A dead key was delivered and is waiting for its letter.
+    composing: bool,
 }
 
 impl Default for SingleKeys {
     fn default() -> Self {
         Self {
             gate: FocusGate::default(),
-            keys: [None; 256],
-            ctrl: None,
-            alt: None,
-            shift: None,
+            keys: Box::new([[None; 4]; 256]),
+            ctrl: [None; 3],
+            alt: [None; 3],
+            shift: [None; 3],
             presses: Box::new([KeyPress::UP; 256]),
             candidate: None,
+            altgr_ctrl: false,
+            composing: false,
         }
     }
 }
 
-/// One binding: a non-modifier virtual-key code, or a modifier.
+/// One binding: a non-modifier virtual-key code with the modifiers that make
+/// its symbol, or a modifier on its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Trigger {
-    Key(u8),
-    Ctrl,
-    Alt,
-    Shift,
+    Key { vk: u8, shift: bool, altgr: bool },
+    Ctrl(Side),
+    Alt(Side),
+    Shift(Side),
+}
+
+impl Trigger {
+    /// A key with no modifier.
+    pub const fn key(vk: u8) -> Self {
+        Trigger::Key {
+            vk,
+            shift: false,
+            altgr: false,
+        }
+    }
+}
+
+fn chord(shift: bool, altgr: bool) -> usize {
+    usize::from(shift) | usize::from(altgr) << 1
 }
 
 impl SingleKeys {
     /// Replaces the bindings. Keys already down keep what was decided for them.
     pub fn bind(&mut self, bindings: &[(Trigger, usize)]) {
-        self.keys = [None; 256];
-        (self.ctrl, self.alt, self.shift) = (None, None, None);
+        *self.keys = [[None; 4]; 256];
+        (self.ctrl, self.alt, self.shift) = ([None; 3], [None; 3], [None; 3]);
         self.candidate = None;
         for &(trigger, slot) in bindings {
             match trigger {
-                Trigger::Key(vk) => self.keys[vk as usize] = Some(slot),
-                Trigger::Ctrl => self.ctrl = Some(slot),
-                Trigger::Alt => self.alt = Some(slot),
-                Trigger::Shift => self.shift = Some(slot),
+                Trigger::Key { vk, shift, altgr } => {
+                    self.keys[vk as usize][chord(shift, altgr)] = Some(slot);
+                }
+                Trigger::Ctrl(side) => self.ctrl[side as usize] = Some(slot),
+                Trigger::Alt(side) => self.alt[side as usize] = Some(slot),
+                Trigger::Shift(side) => self.shift[side as usize] = Some(slot),
             }
         }
     }
 
     pub fn has_bindings(&self) -> bool {
-        self.ctrl.is_some()
-            || self.alt.is_some()
-            || self.shift.is_some()
-            || self.keys.iter().any(Option::is_some)
+        [self.ctrl, self.alt, self.shift]
+            .iter()
+            .flatten()
+            .any(Option::is_some)
+            || self.keys.iter().flatten().any(Option::is_some)
     }
 
+    /// Whether `vk` with these modifiers is a shortcut.
+    pub fn is_bound_chord(&self, vk: usize, shift: bool, altgr: bool) -> bool {
+        self.keys
+            .get(vk)
+            .is_some_and(|k| k[chord(shift, altgr)].is_some())
+    }
+
+    /// Whether `vk` takes part in any shortcut.
     pub fn is_bound_key(&self, vk: usize) -> bool {
-        self.keys.get(vk).is_some_and(Option::is_some)
+        self.keys
+            .get(vk)
+            .is_some_and(|k| k.iter().any(Option::is_some))
     }
 
-    fn slot_of(&self, physical: Physical) -> Option<usize> {
-        match physical {
-            Physical::Ctrl => self.ctrl,
-            Physical::Alt => self.alt,
-            Physical::Shift => self.shift,
-            Physical::Key | Physical::OtherModifier => None,
+    /// Whether the right Alt going down now is AltGr.
+    pub fn altgr_ctrl_down(&self) -> bool {
+        self.altgr_ctrl
+    }
+
+    fn slot_of(&self, physical: Physical, vk: usize) -> Option<usize> {
+        let sides = match physical {
+            Physical::Ctrl => &self.ctrl,
+            Physical::Alt => &self.alt,
+            Physical::Shift => &self.shift,
+            Physical::Key | Physical::AltGrCtrl | Physical::OtherModifier => return None,
+        };
+        let exact = match side_of(vk) {
+            Side::Any => None,
+            side => sides[side as usize],
+        };
+        // AltGr is only ever the right Alt asked for by name, never "Alt".
+        if vk == VK_RALT && self.altgr_ctrl {
+            exact
+        } else {
+            exact.or(sides[Side::Any as usize])
         }
     }
 
     pub fn key_down(&mut self, vk: usize, physical: Physical, m: Moment) -> Decision {
         let mut d = Decision::default();
-        let Some(press) = self.presses.get_mut(vk) else {
+        if physical == Physical::AltGrCtrl {
+            // Part of AltGr: it spoils other taps, not the right Alt's own.
+            self.altgr_ctrl = true;
+            if self.candidate.as_ref().is_some_and(|c| c.vk != VK_RALT) {
+                self.candidate = None;
+            }
             return d;
-        };
-        let allowed =
-            !m.reserved && !m.caret && !m.others_down && self.gate.allows(m.windows, m.now);
-        let repeat = press.is_repeat(m.now);
+        }
+        if vk >= self.presses.len() {
+            return d;
+        }
+        let allowed = !m.reserved
+            && !self.gate.caret_blocks(m.caret)
+            && !m.others_down
+            && self.gate.allows(m.windows, m.now);
+        let repeat = self.presses[vk].is_repeat(m.now);
         if physical != Physical::Key {
-            press.down(m.now, || None); // modifiers are never consumed
+            self.presses[vk].down(m.now, || None); // modifiers are never consumed
             if self.candidate.as_ref().is_some_and(|c| c.vk == vk) && repeat {
                 return d; // auto-repeat of the pending modifier
             }
             self.candidate = None;
-            if let (false, true, Some(slot)) = (repeat, allowed, self.slot_of(physical)) {
+            if let (false, true, Some(slot)) = (repeat, allowed, self.slot_of(physical, vk)) {
                 self.candidate = Some(Candidate {
                     vk,
                     slot,
                     since: m.now,
                     epoch: self.gate.epoch(),
                 });
-                d.mask_menu = physical == Physical::Alt;
+                d.mask_menu = physical == Physical::Alt && !(vk == VK_RALT && self.altgr_ctrl);
             }
             return d;
         }
         self.candidate = None;
-        let bound = self.keys[vk];
-        d.swallow = press
-            .down(m.now, || (allowed && bound.is_some()).then_some(0))
-            .is_some();
+        let bound = self.keys[vk][chord(m.shift, m.altgr)];
+        let take = allowed && !self.composing && bound.is_some();
+        d.swallow = self.presses[vk].down(m.now, || take.then_some(0)).is_some();
         if !d.swallow {
+            if !repeat {
+                // The key after a dead key completes it; a dead key starts one.
+                self.composing = m.dead_key && !self.composing;
+            }
             // Tab, Enter, "/", a letter: any delivered key may move the focus.
             self.gate.invalidate(m.now);
             d.refocus = true;
@@ -243,6 +375,10 @@ impl SingleKeys {
 
     pub fn key_up(&mut self, vk: usize, physical: Physical, m: Moment) -> Decision {
         let mut d = Decision::default();
+        if physical == Physical::AltGrCtrl {
+            self.altgr_ctrl = false;
+            return d;
+        }
         let Some(press) = self.presses.get_mut(vk) else {
             return d;
         };
@@ -259,7 +395,7 @@ impl SingleKeys {
                 && m.now.saturating_sub(c.since) <= TAP_MAX_MS
                 && c.epoch == self.gate.epoch()
                 && !m.reserved
-                && !m.caret
+                && !self.gate.caret_blocks(m.caret)
                 && !m.others_down
                 && self.gate.allows(m.windows, m.now)
             {
@@ -284,6 +420,7 @@ impl SingleKeys {
     /// A mouse button changed: it spoils a tap and may move the focus.
     pub fn mouse_button(&mut self, now: u64) {
         self.candidate = None;
+        self.composing = false;
         self.gate.invalidate(now);
     }
 
@@ -294,6 +431,7 @@ impl SingleKeys {
 
     /// Windows reported that the focus or the foreground window changed.
     pub fn focus_changed(&mut self, now: u64) {
+        self.composing = false;
         self.gate.invalidate(now);
     }
 }

@@ -1,8 +1,8 @@
 //! Translation between Caxi key types and Windows virtual-key codes.
 //! Pure functions, so they are unit-tested on every platform.
 
-use caxi_core::single::{Physical, Trigger};
-use caxi_core::{Hotkey, Key};
+use caxi_core::single::{Physical, Side, Trigger};
+use caxi_core::{Hotkey, Key, OEM_KEYS};
 
 pub const MOD_ALT: u32 = 0x0001;
 pub const MOD_CONTROL: u32 = 0x0002;
@@ -12,6 +12,57 @@ pub const MOD_NOREPEAT: u32 = 0x4000;
 
 pub const VK_BACK: u32 = 0x08;
 pub const VK_ESCAPE: u32 = 0x1B;
+/// Stands for the keypad Enter, which Windows reports as the main Enter with
+/// the "extended" flag. 0x0E is not assigned to any key.
+pub const VK_NUMPAD_ENTER: u32 = 0x0E;
+
+/// Keys with one virtual-key code each, both ways.
+const FIXED: &[(Key, u32)] = &[
+    (Key::Backspace, 0x08),
+    (Key::Tab, 0x09),
+    (Key::Enter, 0x0D),
+    (Key::NumEnter, VK_NUMPAD_ENTER),
+    (Key::Pause, 0x13),
+    (Key::CapsLock, 0x14),
+    (Key::Escape, 0x1B),
+    (Key::Space, 0x20),
+    (Key::PageUp, 0x21),
+    (Key::PageDown, 0x22),
+    (Key::End, 0x23),
+    (Key::Home, 0x24),
+    (Key::Left, 0x25),
+    (Key::Up, 0x26),
+    (Key::Right, 0x27),
+    (Key::Down, 0x28),
+    (Key::Insert, 0x2D),
+    (Key::Delete, 0x2E),
+    (Key::NumMultiply, 0x6A),
+    (Key::NumAdd, 0x6B),
+    (Key::NumSubtract, 0x6D),
+    (Key::NumDecimal, 0x6E),
+    (Key::NumDivide, 0x6F),
+    (Key::NumLock, 0x90),
+    (Key::ScrollLock, 0x91),
+    // Side-neutral codes; the keyboard hook tells left from right.
+    (Key::Shift, 0x10),
+    (Key::Ctrl, 0x11),
+    (Key::Alt, 0x12),
+    (Key::LShift, 0xA0),
+    (Key::RShift, 0xA1),
+    (Key::LCtrl, 0xA2),
+    (Key::RCtrl, 0xA3),
+    (Key::LAlt, 0xA4),
+    (Key::RAlt, 0xA5),
+];
+
+/// The code the rest of Caxi uses for an event.
+pub fn normalized_vk(vk: u32, extended: bool) -> u32 {
+    if vk == 0x0D && extended {
+        VK_NUMPAD_ENTER
+    } else {
+        vk
+    }
+}
 
 /// Windows virtual-key code for a hotkey's main key.
 pub fn vk_code(key: Key) -> u32 {
@@ -19,25 +70,23 @@ pub fn vk_code(key: Key) -> u32 {
         // VK codes for '0'-'9' and 'A'-'Z' equal their ASCII values.
         Key::Char(c) => c.to_ascii_uppercase() as u32,
         Key::F(n) => 0x6F + n as u32, // VK_F1 = 0x70
-        Key::Space => 0x20,
-        Key::Enter => 0x0D,
-        Key::Tab => 0x09,
-        Key::Escape => 0x1B,
-        Key::Insert => 0x2D,
-        Key::Delete => 0x2E,
-        Key::Home => 0x24,
-        Key::End => 0x23,
-        Key::PageUp => 0x21,
-        Key::PageDown => 0x22,
-        Key::Left => 0x25,
-        Key::Up => 0x26,
-        Key::Right => 0x27,
-        Key::Down => 0x28,
-        // Side-neutral codes; the keyboard hook tells left from right.
-        Key::Shift => 0x10,
-        Key::Ctrl => 0x11,
-        Key::Alt => 0x12,
+        Key::Num(n) => 0x60 + n as u32,
+        Key::Oem(vk) => vk as u32,
+        key => FIXED.iter().find(|f| f.0 == key).map_or(0, |f| f.1),
     }
+}
+
+/// The key a (normalised) virtual-key code stands for, if it can be bound.
+pub fn key_from_vk(vk: u32) -> Option<Key> {
+    Some(match vk {
+        0x30..=0x39 | 0x41..=0x5A => Key::Char(vk as u8 as char),
+        0x60..=0x69 => Key::Num((vk - 0x60) as u8),
+        0x70..=0x87 => Key::F((vk - 0x6F) as u8),
+        _ => match u8::try_from(vk) {
+            Ok(oem) if OEM_KEYS.iter().any(|k| k.0 == oem) => Key::Oem(oem),
+            _ => FIXED.iter().find(|f| f.1 == vk)?.0,
+        },
+    })
 }
 
 /// `RegisterHotKey` modifier flags (always with `MOD_NOREPEAT`).
@@ -76,16 +125,16 @@ pub fn is_modifier_vk(vk: u32) -> bool {
 /// What a key event means for single-key shortcuts.
 ///
 /// AltGr arrives as a left Ctrl with scan code `0x21D` followed by the right
-/// Alt, so neither of them may ever count as a shortcut. Windows also invents
-/// Shift events (scan codes `0x22A`, `0x236`) around numeric-pad keys.
+/// Alt. Windows also invents Shift events (scan codes `0x22A`, `0x236`) around
+/// numeric-pad keys.
 pub fn physical_key(vk: u32, scan: u32) -> Physical {
     match vk {
         0x10 | 0xA0 | 0xA1 if scan == 0x22A || scan == 0x236 => Physical::OtherModifier,
         0x10 | 0xA0 | 0xA1 => Physical::Shift,
-        0x11 | 0xA2 if scan == 0x21D => Physical::OtherModifier,
+        0x11 | 0xA2 if scan == 0x21D => Physical::AltGrCtrl,
         0x11 | 0xA2 | 0xA3 => Physical::Ctrl,
-        0x12 | 0xA4 => Physical::Alt,
-        0xA5 | 0x5B | 0x5C => Physical::OtherModifier,
+        0x12 | 0xA4 | 0xA5 => Physical::Alt,
+        0x5B | 0x5C => Physical::OtherModifier,
         _ => Physical::Key,
     }
 }
@@ -96,10 +145,20 @@ pub fn trigger(h: &Hotkey) -> Option<Trigger> {
         return None;
     }
     Some(match h.key {
-        Key::Ctrl => Trigger::Ctrl,
-        Key::Alt => Trigger::Alt,
-        Key::Shift => Trigger::Shift,
-        key => Trigger::Key(u8::try_from(vk_code(key)).ok()?),
+        Key::Ctrl => Trigger::Ctrl(Side::Any),
+        Key::LCtrl => Trigger::Ctrl(Side::Left),
+        Key::RCtrl => Trigger::Ctrl(Side::Right),
+        Key::Alt => Trigger::Alt(Side::Any),
+        Key::LAlt => Trigger::Alt(Side::Left),
+        Key::RAlt => Trigger::Alt(Side::Right),
+        Key::Shift => Trigger::Shift(Side::Any),
+        Key::LShift => Trigger::Shift(Side::Left),
+        Key::RShift => Trigger::Shift(Side::Right),
+        key => Trigger::Key {
+            vk: u8::try_from(vk_code(key)).ok()?,
+            shift: h.shift,
+            altgr: h.altgr,
+        },
     })
 }
 
@@ -131,6 +190,25 @@ mod tests {
         assert_eq!(vk_code(Key::F(12)), 0x7B);
         assert_eq!(vk_code(Key::F(24)), 0x87);
         assert_eq!(vk_code(Key::Space), 0x20);
+    }
+
+    #[test]
+    fn every_bindable_code_maps_both_ways() {
+        for vk in 1..=254 {
+            if let Some(key) = key_from_vk(vk) {
+                assert_eq!(vk_code(key), vk, "{key:?}");
+            }
+        }
+        for (key, _) in FIXED {
+            assert!(key_from_vk(vk_code(*key)).is_some(), "{key:?}");
+        }
+        for (vk, _) in OEM_KEYS {
+            assert_eq!(key_from_vk(u32::from(*vk)), Some(Key::Oem(*vk)));
+        }
+        assert_eq!(normalized_vk(0x0D, true), VK_NUMPAD_ENTER);
+        assert_eq!(normalized_vk(0x0D, false), 0x0D);
+        // With Num Lock off the keypad reports navigation keys.
+        assert_eq!(normalized_vk(0x24, false), 0x24);
     }
 
     #[test]
@@ -182,8 +260,9 @@ mod tests {
 
     #[test]
     fn alt_gr_and_fake_shift_are_never_shortcut_modifiers() {
-        assert_eq!(physical_key(0xA2, 0x21D), Physical::OtherModifier);
-        assert_eq!(physical_key(0xA5, 0x38), Physical::OtherModifier);
+        assert_eq!(physical_key(0xA2, 0x21D), Physical::AltGrCtrl);
+        // Told apart from AltGr by the state machine, not by the key.
+        assert_eq!(physical_key(0xA5, 0x38), Physical::Alt);
         assert_eq!(physical_key(0xA0, 0x22A), Physical::OtherModifier);
         assert_eq!(physical_key(0xA2, 0x1D), Physical::Ctrl);
         assert_eq!(physical_key(0xA3, 0x1D), Physical::Ctrl);
@@ -194,9 +273,18 @@ mod tests {
     #[test]
     fn only_protected_shortcuts_go_to_the_hook() {
         let t = |s: &str| trigger(&s.parse().unwrap());
-        assert_eq!(t("Z"), Some(Trigger::Key(0x5A)));
-        assert_eq!(t("Ctrl"), Some(Trigger::Ctrl));
-        assert_eq!(t("F12"), Some(Trigger::Key(0x7B)));
+        assert_eq!(t("Z"), Some(Trigger::key(0x5A)));
+        assert_eq!(t("Ctrl"), Some(Trigger::Ctrl(Side::Any)));
+        assert_eq!(t("RShift"), Some(Trigger::Shift(Side::Right)));
+        assert_eq!(t("F12"), Some(Trigger::key(0x7B)));
+        assert_eq!(
+            t("AltGr+Q"),
+            Some(Trigger::Key {
+                vk: 0x51,
+                shift: false,
+                altgr: true
+            })
+        );
         assert_eq!(t("F13"), None);
         assert_eq!(t("Ctrl+Z"), None);
     }

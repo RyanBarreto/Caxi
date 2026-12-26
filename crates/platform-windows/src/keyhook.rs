@@ -44,7 +44,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::*;
 
-use crate::keymap::{hint_char, is_modifier_vk, VK_BACK, VK_ESCAPE};
+use crate::keymap::{hint_char, is_modifier_vk, normalized_vk, VK_BACK, VK_ESCAPE};
 use crate::singlekey;
 
 /// Hint mode: a hint character, Backspace or Esc. `wParam` = virtual-key code.
@@ -232,7 +232,7 @@ unsafe extern "system" fn hook_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -
     if code == HC_ACTION as i32 {
         let kb = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
         let injected = kb.flags.0 & LLKHF_INJECTED.0 != 0;
-        let vk = kb.vkCode;
+        let vk = normalized_vk(kb.vkCode, kb.flags.0 & LLKHF_EXTENDED.0 != 0);
         let owner = OWNER_THREAD.load(Ordering::SeqCst);
         // Nothing is swallowed when nobody would receive the key, or when the
         // engine thread stopped answering (it can no longer cancel the mode).

@@ -261,3 +261,34 @@ Set Z = labels, X = taskbar, C = scroll.
 - [ ] No single key configured: no difference from 2.0.6.
 - [ ] CPU and memory against 2.0.6 (idle 10 min, and typing), with and without a single key.
 - [ ] 2.0.6 `config.toml` loads with profiles intact; file properties show 2.0.7.
+
+## X. Caxi 2.0.8 — **executar em Windows 10 e 11 reais**
+
+Para cada atalho: Alterar… → pressionar → Confirmar → Aplicar. Marque o resultado real.
+
+Captura
+- [ ] A–Z, Ç, 0–9, NumPad 0–9 e + - * / , Enter (Num Lock ligado e desligado).
+- [ ] Ctrl, Alt, Shift: qualquer lado e “Somente este lado”.
+- [ ] Caps, Num e Scroll Lock (o estado não muda na captura), Pause.
+- [ ] Esc, Delete, Backspace, Tab, Insert, Home, End, PgUp, PgDn, setas.
+- [ ] ABNT2: `' [ ] ; , . / \ - =`, `´ ~`, Shift+`´`, Shift+`~`, Shift+6 (¨), AltGr+Q.
+- [ ] Repetir em US, US-International, espanhol e PT-PT; trocar o layout com o Caxi aberto.
+
+Acionamento (etiquetas, barra de tarefas, rolagem)
+- [ ] Z, `;`, `[`, Caps Lock, Home e Ctrl: Área de Trabalho, Explorador, página comum,
+      YouTube fora de campos, no Chrome, Edge e Firefox.
+- [ ] A tecla é digitada em: barra de endereços, busca do Google, comentários, contenteditable,
+      WhatsApp, Discord, ChatGPT, Bloco de Notas, Word, VS Code, terminal, senha, renomear.
+- [ ] Caps Lock: fora de texto não alterna; digitando alterna; após pausar/encerrar volta ao normal.
+- [ ] Com etiquetas visíveis, a letra do atalho ainda seleciona a etiqueta.
+- [ ] Digitar João, Ação, Configuração, Você, Café, Não, Português com E e ´ como atalhos.
+- [ ] Ctrl+C/V/Z/A/S, Ctrl+clique, Ctrl+roda, Alt+Tab, Alt+F4, Alt+Enter, Shift+A/1/seta/clique.
+- [ ] AltGr não aciona “Ctrl” nem “Alt”.
+- [ ] Segurar a tecla executa uma vez; Alt+Tab rápido e toque imediato não perdem digitação.
+
+Configuração
+- [ ] Os três modos de proteção, global e por perfil; senha continua protegida em “Sempre ativo”.
+- [ ] Conflito Ctrl × Ctrl esquerdo é recusado; reiniciar preserva `+ - = \`.
+- [ ] config.toml da 2.0.7 carrega sem perdas.
+- [ ] Encerrar o Caxi (inclusive pelo Gerenciador de Tarefas) deixa o teclado normal.
+

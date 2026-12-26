@@ -1,5 +1,30 @@
 # Changelog
 
+## [2.0.8] - Single-key shortcut fixes and extended keyboard support
+
+Pre-alpha. Not yet tested on real Windows.
+
+### Fixed
+- Ctrl, Alt and Shift alone could not be captured: the settings window counted the
+  modifier's own key event as "another key".
+- Single keys never acted on Chrome, Edge and other Chromium pages: every web document
+  offers UI Automation `TextEdit`, which was taken as a text field even when read-only.
+- Caps Lock and the numeric keypad could not be captured; Delete and others were refused.
+
+### Added
+- Punctuation, accent (dead) keys, numeric keypad, Caps/Num/Scroll Lock, Pause, Backspace,
+  left/right modifiers, `Shift+symbol` and `AltGr+key`, labelled by the active layout.
+- "Typing protection" setting (Smart, Always active, Off), per profile.
+- Native shortcut capture with Confirm, Clear and Cancel.
+
+### Changed
+- Modifier tap limit: 700 ms to 1000 ms.
+- Space, Enter, Tab, Esc, Delete, Backspace and arrows are accepted alone, with a caution.
+
+### Compatibility
+- 2.0.7 settings load unchanged. Going back to 2.0.7 after using a new key or a new
+  setting makes that version restore its default shortcut.
+
 ## [2.0.7] - Single-key shortcuts and smart typing protection
 
 Pre-alpha. Not yet tested on real Windows.

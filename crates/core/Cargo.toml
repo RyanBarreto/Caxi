@@ -9,4 +9,4 @@ rust-version.workspace = true
 
 [dependencies]
 serde = { version = "1", features = ["derive"] }
-toml = "1.2"
+toml = "0.8"

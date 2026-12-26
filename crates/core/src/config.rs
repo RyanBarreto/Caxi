@@ -323,6 +323,9 @@ fn salvage(table: &toml::Table, warnings: &mut Vec<Message>) -> Config {
                                         c.global.scroll_toggle_hotkey =
                                             p.global.scroll_toggle_hotkey
                                     }
+                                    "typing_protection" => {
+                                        c.global.typing_protection = p.global.typing_protection
+                                    }
                                     "appearance" => c.global.appearance = p.global.appearance,
                                     "scroll" => c.global.scroll = p.global.scroll,
                                     _ => {}
@@ -526,7 +529,7 @@ mod tests {
         let path = temp_path("v1-bad");
         write(
             &path,
-            "alphabet = \"aa\"\nhotkey = \"Tab\"\nenabled = false\n",
+            "alphabet = \"aa\"\nhotkey = \"Shift+A\"\nenabled = false\n",
         );
         let loaded = Config::load(&path);
         assert_eq!(loaded.config.global.alphabet, "asdfghjkl");
