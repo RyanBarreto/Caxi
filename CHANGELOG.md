@@ -1,5 +1,26 @@
 # Changelog
 
+## [2.0.9] - Configurable right mouse button
+
+Pre-alpha. Not yet tested on real Windows.
+
+### Added
+- "Right mouse button" shortcut: one key (default Shift), per profile, can be disabled.
+- Real press and hold: the button goes down when the label is completed and up when
+  the key is released. Also released on Esc, disable, profile or settings change,
+  closed target, desktop switch, exit, and after 60 seconds.
+
+### Changed
+- A held Ctrl, Alt or Shift is released for the application before the right button goes
+  down, so it receives a plain right click. Up to 2.0.8, Shift reached it too (Explorer
+  showed the extended menu).
+- A letter or digit used as the right button is left out of the labels.
+- With swapped mouse buttons, the keyboard right click now sends the logical right button.
+
+### Compatibility
+- 2.0.8 settings load unchanged and use Shift. 2.0.8 ignores the new option and drops it
+  when it saves.
+
 ## [2.0.8] - Single-key shortcut fixes and extended keyboard support
 
 Pre-alpha. Not yet tested on real Windows.
