@@ -36,7 +36,7 @@ Você não precisa saber programar nem ter uma conta no GitHub.
 1. Abra a página da [versão mais recente](https://github.com/RyanBarreto/Caxi/releases/latest).
    (Se o GitHub mostrar uma lista de versões, abra a que está no topo: é a mais nova.)
 2. Role a página até a seção **Assets**.
-3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.8.exe`).
+3. Baixe o arquivo **`caxi-vX.X.X.exe`** (por exemplo, `caxi-v2.0.9.exe`).
 4. Salve o executável em uma pasta que você vá manter, como `C:\Ferramentas\Caxi`. Se pretende
    iniciar o Caxi com o Windows, não o deixe em *Downloads* nem na Área de Trabalho, onde
    ele pode ser movido ou apagado.
@@ -75,7 +75,7 @@ Para desinstalar, saia do Caxi pelo ícone da bandeja e apague o `.exe`. Se voc�
 2. Vá para outro programa (um navegador, o Explorador de Arquivos, as Configurações...) e
    aperte **Ctrl+Alt+F**.
 3. Digite as letras mostradas sobre o elemento desejado. **Backspace** apaga uma letra e
-   **Esc** cancela. Segure **Shift** ao completar a etiqueta para clicar com o botão direito.
+   **Esc** cancela. Segure **Shift** (configurável em Atalhos) ao completar a etiqueta para manter o botão direito pressionado.
 4. Aperte **Ctrl+Alt+T** para mostrar só a barra de tarefas, mesmo com outro programa em
    primeiro plano.
 5. Aperte **Ctrl+Alt+S** para ligar ou desligar o modo de rolagem e role com `J K H L`.
@@ -98,7 +98,7 @@ Para desinstalar, saia do Caxi pelo ícone da bandeja e apague o `.exe`. Se voc�
 | **Ctrl+Alt+F** | Mostrar etiquetas na janela ativa (e na barra de tarefas, se habilitado) |
 | **Ctrl+Alt+T** | Mostrar etiquetas só na barra de tarefas |
 | **Ctrl+Alt+S** | Ligar/desligar o modo de rolagem |
-| **Shift** ao completar uma etiqueta | Clicar com o botão direito em vez do clique normal |
+| **Shift** (personalizável) ao completar uma etiqueta | Pressiona o botão direito e o mantém até você soltar a tecla |
 | **Backspace** / **Esc** | Apagar uma letra / cancelar |
 
 Todos os atalhos podem ser alterados na janela de configurações (globalmente ou por perfil).
@@ -263,7 +263,7 @@ cargo build --release --locked -p caxi --target x86_64-pc-windows-msvc
 ```
 
 No Windows, o `scripts\build-local.ps1` confere os pré-requisitos, executa as verificações
-acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.8.exe` com o SHA-256:
+acima (exceto o `cargo audit`) e gera `dist\caxi-v2.0.9.exe` com o SHA-256:
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\build-local.ps1
@@ -291,7 +291,7 @@ A seção completa, em inglês, está no [README principal](README.md#security-a
   rede e não envia telemetria. Desde a 2.0.4, o `caxi.log` também não guarda mais o nome dos
   elementos ativados.
 - Cada versão publicada traz um arquivo `SHA256SUMS.txt`. Para conferir:
-  `Get-FileHash .\caxi-v2.0.8.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
+  `Get-FileHash .\caxi-v2.0.9.exe -Algorithm SHA256` no PowerShell e compare com o arquivo.
 - **Detecção de antivírus** e **aviso do SmartScreen** são coisas diferentes: a primeira é o
   julgamento de um produto de segurança (programas que usam hook de teclado podem gerar
   falsos positivos de aprendizado de máquina); o segundo é uma verificação de *reputação*,
