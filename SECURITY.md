@@ -52,6 +52,12 @@ disable your antivirus or add exclusions on Caxi's account.
 - `%APPDATA%\Caxi\caxi.log` holds events and errors. It can contain file paths
   (and so your Windows user name). Review it before attaching it to an issue.
 
+## Right mouse button (2.0.9)
+
+While Caxi itself holds the right button down, and only then, a low-level mouse hook notices
+whether the physical button was pressed or released, so that Caxi does not release it for the
+user. It does not read or store pointer positions. Nothing about the keys used is logged.
+
 ## Single-key shortcuts (2.0.8)
 
 Only when such a shortcut is configured (or during scroll mode with typing protection)
