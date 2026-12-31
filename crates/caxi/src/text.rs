@@ -1,7 +1,7 @@
 //! Messages about shortcuts and label letters. The wording lives in the
 //! catalogs of `caxi-core` (see `docs/TRANSLATING.md`).
 
-use caxi_core::{AlphabetError, Hotkey, HotkeyError, Message};
+use caxi_core::{AlphabetError, Hotkey, HotkeyError, Message, RightClickKey};
 
 /// The shortcut as the user's keyboard prints it.
 pub fn hotkey(h: &Hotkey) -> String {
@@ -40,6 +40,30 @@ pub fn parse_typed(
         });
     }
     typed.parse()
+}
+
+/// The right-button key described by a captured shortcut: one key only.
+pub fn right_click_key(h: &Hotkey) -> Result<RightClickKey, Message> {
+    if h.has_modifier() {
+        return Err(Message::new("right_click.single_key"));
+    }
+    let key = RightClickKey(Some(h.key));
+    key.validate().map_err(|e| e.message())?;
+    Ok(key)
+}
+
+/// What the user typed in the right-button box. A lone character means the key
+/// that prints it, whatever Shift or AltGr it takes to type.
+pub fn parse_typed_key(
+    typed: &str,
+    layout: impl Fn(char) -> Option<Hotkey>,
+) -> Result<RightClickKey, Message> {
+    let symbol = typed.trim().chars().count() == 1;
+    let mut h = parse_typed(typed, layout).map_err(|e| e.message())?;
+    if symbol {
+        h = Hotkey::single(h.key);
+    }
+    right_click_key(&h)
 }
 
 pub fn hotkey_error(e: &HotkeyError) -> Message {
@@ -109,6 +133,27 @@ mod tests {
         }
         assert!(parse_typed("€", us).is_err());
         assert!(parse_typed("", us).is_err());
+    }
+
+    #[test]
+    fn the_right_button_takes_one_key() {
+        for (typed, stored) in [
+            ("rctrl", "RCtrl"),
+            ("F4", "F4"),
+            ("q", "Q"),
+            (";", "Oem1"),
+            (":", "Oem1"),
+            ("CapsLock", "CapsLock"),
+        ] {
+            assert_eq!(
+                parse_typed_key(typed, us).unwrap().to_string(),
+                stored,
+                "{typed}"
+            );
+        }
+        for bad in ["Ctrl+A", "Shift+F5", "Esc", "Backspace", "Pause", "", "Win"] {
+            assert_translated(parse_typed_key(bad, us).unwrap_err());
+        }
     }
 
     #[test]
