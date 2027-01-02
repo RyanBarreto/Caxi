@@ -243,7 +243,13 @@ impl CaxiApp {
         hint(ui, tr("windows.taskbar_hint"));
         hint(ui, tr("windows.start_menu_hint"));
         hint(ui, tr("windows.auto_hide_hint"));
-        hint(ui, tr("windows.shift_tip"));
+        match self.saved.global.right_click_key.key() {
+            Some(k) => {
+                let key = text::hotkey(&caxi_core::Hotkey::single(k));
+                hint(ui, &tr_args("windows.right_click_tip", &[("key", &key)]));
+            }
+            None => hint(ui, tr("windows.right_click_tip_off")),
+        }
 
         section(ui, tr("windows.compatibility"));
         ui.checkbox(
@@ -328,6 +334,13 @@ impl CaxiApp {
             ui.label(tr_args(
                 "about.shortcut_line",
                 &[("action", tr(what)), ("hotkey", &text::hotkey(&k))],
+            ));
+        }
+        if let Some(k) = g.right_click_key.key() {
+            let key = text::hotkey(&caxi_core::Hotkey::single(k));
+            ui.label(tr_args(
+                "about.shortcut_line",
+                &[("action", tr("shortcuts.right_click")), ("hotkey", &key)],
             ));
         }
     }
