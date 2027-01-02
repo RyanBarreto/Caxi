@@ -3,7 +3,10 @@
 
 use caxi_core::i18n::{tr, tr_args};
 use caxi_core::scroll::SPEED_NAME_KEYS;
-use caxi_core::{Appearance, Overrides, ScrollDelivery, Settings, TypingProtection};
+use caxi_core::settings::RightClickOverlap;
+use caxi_core::{
+    Appearance, Hotkey, Message, Overrides, ScrollDelivery, Settings, TypingProtection,
+};
 use eframe::egui::{self, RichText, Ui};
 
 use super::preview;
@@ -184,9 +187,10 @@ pub fn alphabet_form(ui: &mut Ui, form: &mut Form) {
             );
         },
     );
-    let eff = form.effective().alphabet;
-    match caxi_core::validate_alphabet(&eff) {
+    let settings = form.effective();
+    match caxi_core::validate_alphabet(&settings.alphabet) {
         Ok(clean) => {
+            let (clean, _) = settings.right_click_key.plan(&clean);
             let sample = caxi_core::generate_labels(&clean, 12)
                 .join("  ")
                 .to_uppercase();
@@ -243,6 +247,7 @@ pub fn shortcuts_form(ui: &mut Ui, sx: &mut Sx, form: &mut Form, show_global_key
             );
         }
     }
+    right_click_row(ui, sx, form);
     protection_row(ui, form);
     section(ui, tr("shortcuts.scroll_keys"));
     row(
@@ -281,6 +286,43 @@ pub fn shortcuts_form(ui: &mut Ui, sx: &mut Sx, form: &mut Form, show_global_key
         },
     );
     hint(ui, tr("shortcuts.scroll_keys_hint"));
+}
+
+fn right_click_row(ui: &mut Ui, sx: &mut Sx, form: &mut Form) {
+    ui.add_space(6.0);
+    row(
+        ui,
+        tr("shortcuts.right_click"),
+        t!(form, right_click_key),
+        |k| match k.key() {
+            Some(key) => text::hotkey(&Hotkey::single(key)),
+            None => tr("right_click.off").to_string(),
+        },
+        |ui, v| right_click_field(ui, sx, v),
+    );
+    hint(ui, tr("shortcuts.right_click_hint"));
+
+    let eff = form.effective();
+    let Some(key) = eff.right_click_key.key() else {
+        return;
+    };
+    let name = text::hotkey(&Hotkey::single(key));
+    if let Some(letter) = eff.right_click_key.label_char() {
+        if eff.alphabet.to_ascii_lowercase().contains(letter) {
+            let m = Message::new("right_click.letter_removed").arg("key", &name);
+            hint(ui, &m.text());
+        }
+    }
+    for overlap in eff.right_click_overlaps() {
+        let (message, function) = match overlap {
+            RightClickOverlap::SameKey(f) => ("right_click.warn_same", f),
+            RightClickOverlap::PartOfShortcut(f) => ("right_click.warn_chord", f),
+        };
+        let m = Message::new(message)
+            .arg("key", &name)
+            .msg("a", Message::new(function));
+        ui.label(RichText::new(m.text()).small().color(warn(ui)));
+    }
 }
 
 fn protection_row(ui: &mut Ui, form: &mut Form) {
